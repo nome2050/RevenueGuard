@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS files(name TEXT PRIMARY KEY, kind TEXT, supplier TEXT
 CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(document, text);
 CREATE TABLE IF NOT EXISTS contract_terms(id INTEGER PRIMARY KEY, document TEXT, supplier TEXT, type TEXT, code TEXT, name TEXT,
   amount REAL, percent REAL, days INTEGER, min_quantity REAL, effective_from TEXT, quote TEXT);
+CREATE TABLE IF NOT EXISTS readings(document TEXT PRIMARY KEY, reader TEXT);
 CREATE TABLE IF NOT EXISTS invoices(invoice_no TEXT PRIMARY KEY, supplier TEXT, invoice_date TEXT, po_number TEXT, note TEXT,
   tax REAL, tax_rate REAL, total REAL, currency TEXT, document TEXT);
 CREATE TABLE IF NOT EXISTS invoice_lines(invoice_no TEXT, line_no INTEGER, code TEXT, description TEXT, quantity REAL, unit_price REAL, amount REAL);
@@ -46,7 +47,7 @@ def init():
 
 def reset():
     with connect() as con:
-        for table in ("files", "passages", *BUSINESS_TABLES, "findings", "decisions", "runs", "audit_log"):
+        for table in ("files", "passages", "readings", *BUSINESS_TABLES, "findings", "decisions", "runs", "audit_log"):
             con.execute(f"DROP TABLE IF EXISTS {table}")
     init()
 

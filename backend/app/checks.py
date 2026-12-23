@@ -10,6 +10,8 @@ from . import db
 CHECKS = {"duplicate": "Duplicate payments", "price": "Contract pricing violations", "fee": "Incorrect service charges",
           "discount": "Missed contractual discounts", "math": "Invoice does not add up", "tax": "Wrong tax"}
 TAX = r"(?:VAT|GST|(?:sales |value added )?tax|ضريبة القيمة المضافة)"
+# In a contract, "tax" alone may be another tax, such as withholding tax
+VAT = r"(?:VAT|GST|sales tax|value[- ]added tax|ضريبة القيمة المضافة)"
 # An invoice line and a contract term are the same item if they share a code, or a name.
 SAME = "t.supplier=i.supplier AND ((l.code<>'' AND t.code=l.code) OR lower(t.name)=lower(l.description))"
 INVOICE = "i.supplier, i.invoice_no, i.invoice_date, i.po_number"
@@ -19,10 +21,11 @@ def suppliers() -> list[str]:
     return [r["supplier"] for r in db.rows("SELECT DISTINCT supplier FROM invoices ORDER BY 1")]
 
 
-def scan(wanted: list[str], names: list[str]) -> list[dict]:
-    blank = {"line_no": None, "code": "", "description": "", "related_invoice": None}
+def scan(wanted: list[str], names: list[str], own: bool = False) -> list[dict]:
+    """own: judge each invoice only by what is printed on it, without its contract."""
+    blank = {"line_no": None, "code": "", "description": "", "related_invoice": None, "own": own}
     return [blank | r | {"check": c, "id": f"{c}:{r['invoice_no']}:{r.get('line_no') or 0}"}
-            for c in CHECKS if c in wanted for r in SCANS[c]() if r["supplier"] in names]
+            for c in CHECKS if c in wanted for r in (_tax(own) if c == "tax" else SCANS[c]()) if r["supplier"] in names]
 
 
 def _duplicates():
@@ -84,9 +87,9 @@ def _math():
         FROM invoices i JOIN invoice_lines l USING(invoice_no) GROUP BY i.invoice_no HAVING i.total > SUM(l.amount) + i.tax + 0.02""")
 
 
-def _tax():
+def _tax(own: bool = False):
     for i in db.rows("SELECT i.*, SUM(l.amount) AS net, COUNT(*) AS n FROM invoices i JOIN invoice_lines l USING(invoice_no) WHERE i.tax > 0 GROUP BY i.invoice_no"):
-        rule = tax_rule(i)
+        rule = tax_rule(i, own)
         if rule and i["tax"] > i["net"] * rule["rate"] / 100 + 0.05 + 0.01 * i["n"]:  # suppliers may round the tax of each line
             yield {k: i[k] for k in ("supplier", "invoice_no", "invoice_date", "po_number")} | {
                 "signal": f"Tax of {i['tax']:,.2f} was charged on {i['net']:,.2f}, but {rule['says']}", "why": "The tax is higher than the stated rate allows.",
@@ -96,21 +99,21 @@ def _tax():
 SCANS = {"duplicate": _duplicates, "price": _prices, "fee": _fees, "discount": _discounts, "math": _math, "tax": _tax}
 
 
-def tax_rate(text: str) -> float | None:
+def tax_rate(text: str, tax: str = TAX) -> float | None:
     """The tax rate a text states. None if it states none, or more than one."""
-    found = re.findall(rf"\b{TAX}\b[^\n%\d]{{0,30}}(\d{{1,2}}(?:\.\d+)?)\s*%|(\d{{1,2}}(?:\.\d+)?)\s*%\s*{TAX}\b", text, re.I)
+    found = re.findall(rf"\b{tax}\b[^\n%\d]{{0,30}}(\d{{1,2}}(?:\.\d+)?)\s*%|(\d{{1,2}}(?:\.\d+)?)\s*%\s*{tax}\b", text, re.I)
     rates = {float(a or b) for a, b in found}
     return rates.pop() if len(rates) == 1 else None
 
 
-def tax_rule(inv: dict) -> dict | None:
+def tax_rule(inv: dict, own: bool = False) -> dict | None:
     """The tax rate that should have been used: from the contract, or else the one printed on the invoice."""
-    for d in db.rows("SELECT name, text FROM files WHERE supplier=? AND kind IN ('contract','amendment')", (inv["supplier"],)):
+    for d in [] if own else db.rows("SELECT name, text FROM files WHERE supplier=? AND kind IN ('contract','amendment')", (inv["supplier"],)):
         for sentence in re.split(r"(?<=[.;])\s+(?!\d)", d["text"]):
             clause = {"document": d["name"], "quote": sentence}
             if re.search(rf"(?<!not )\binclu(?:de|des|ding|sive of) (?:all )?{TAX}\b", sentence, re.I):
                 return {"rate": 0, "says": "the contract says prices already include tax", "clause": clause}
-            if (rate := tax_rate(sentence)) is not None:
+            if (rate := tax_rate(sentence, VAT)) is not None:
                 return {"rate": rate, "says": f"the contract says {rate:g}%", "clause": clause}
     if inv["tax_rate"] is not None:
         return {"rate": inv["tax_rate"], "says": f"the invoice itself says {inv['tax_rate']:g}%", "clause": None}
@@ -137,14 +140,14 @@ def settle(lead: dict, claimed: float = 0, credited: float = 0) -> dict:
     pays = db.rows("SELECT * FROM payments WHERE invoice_no=? AND supplier=?", (no, lead["supplier"]))
     paid = sum(p["amount"] for p in pays if p["type"] == "payment")
     refunded = sum(p["amount"] for p in pays if p["type"] == "refund")
-    clause, rule = None, tax_rule(inv)
+    clause, rule = None, tax_rule(inv, lead.get("own", False))
     if line:  # a wrong multiplication is claimed by its own check, so the others use the lower amount
         qty, right = line["quantity"], round(line["quantity"] * line["unit_price"], 2)
         billed = min(line["amount"], right)
 
     if check == "duplicate":
         clause = term(lead, "refund_right")
-        steps = [("Paid in total", paid)] + ([] if lead["related_invoice"] else [("Invoice total", -inv["total"])])
+        steps = [("Paid in total", paid) if pays else ("Billed again, not paid yet", inv["total"])] + ([] if lead["related_invoice"] else [("Invoice total", -inv["total"])])
     elif check == "price":
         clause = term(lead, "price")
         steps = [(f"Charged: {qty:,.10g} × {line['unit_price']:,.2f}", billed), (f"Contract: {qty:,.10g} × {clause['amount']:,.2f}", -qty * clause["amount"])]
@@ -176,7 +179,7 @@ def settle(lead: dict, claimed: float = 0, credited: float = 0) -> dict:
     if credit:
         steps.append(("Already refunded", -credit))
     unpaid = not pays  # billed too much, but there is still time to stop the payment
-    room = owed if unpaid else max(0, paid - refunded - claimed)
+    room = max(0, (inv["total"] if unpaid else paid - refunded) - claimed)
     if owed - credit > room + 0.005:
         steps.append(("Not paid, or already in another claim", room - owed + credit))
     return {"amount": round(min(owed - credit, room), 2), "credit": credit, "unpaid": unpaid,

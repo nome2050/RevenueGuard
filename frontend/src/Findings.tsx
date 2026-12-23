@@ -1,9 +1,9 @@
-import { useState } from "react";
-import { cash, findingPath, go, money, STATE, state, TYPES, typeName, waiting, type Decide, type FileRow, type Finding } from "./api";
+import { useEffect, useState } from "react";
+import { canDecide, cash, findingPath, go, money, STATE, state, TYPES, typeName, waiting, type Decide, type FileRow, type Finding } from "./api";
 import { Viewer } from "./Viewer";
 
-export const State = ({ f }: { f: Finding }) => <span className={"state " + state(f)}>{f.unpaid && state(f) === "error" ? "Overbilled" : STATE[state(f)]}</span>;
-const canDecide = (f: Finding) => f.verdict !== "dismissed" && f.amount > 0;
+export const State = ({ f }: { f: Finding }) => <span key={state(f)} className={"state " + state(f)}>{f.unpaid && state(f) === "error" ? "Overbilled" : STATE[state(f)]}</span>;
+type Sort = "invoice_no" | "supplier" | "amount";
 
 export function Findings({ findings, onDecide }: { findings: Finding[]; onDecide: Decide }) {
   const [find, setFind] = useState("");
@@ -11,8 +11,17 @@ export function Findings({ findings, onDecide }: { findings: Finding[]; onDecide
   const [supplier, setSupplier] = useState("");
   const [status, setStatus] = useState("");
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const rows = findings.filter((f) => (!check || f.check === check) && (!supplier || f.supplier === supplier) && (!status || state(f) === status)
+  const [sort, setSort] = useState<[Sort, 1 | -1]>(["amount", -1]);
+  const matching = findings.filter((f) => (!check || f.check === check) && (!supplier || f.supplier === supplier)
     && (f.invoice_no + f.supplier + f.signal + f.po_number).toLowerCase().includes(find.toLowerCase()));
+  const [key, way] = sort;
+  const rows = matching.filter((f) => !status || state(f) === status)
+    .sort((a, b) => way * (key === "amount" ? a.amount - b.amount : a[key].localeCompare(b[key])));
+  const head = (id: Sort, name: string) => (
+    <th className={id === "amount" ? "num" : ""} aria-sort={key === id ? (way > 0 ? "ascending" : "descending") : undefined}>
+      <button className="sort" onClick={() => setSort([id, key === id ? (-way as 1 | -1) : id === "amount" ? -1 : 1])}>{name}{key === id && <span aria-hidden="true">{way > 0 ? " ↑" : " ↓"}</span>}</button>
+    </th>
+  );
   const able = rows.filter((f) => canDecide(f) && !f.decision);
   const chosen = able.filter((f) => picked.has(f.id));
   const total = chosen.reduce((t, f) => t + f.amount, 0);
@@ -27,7 +36,12 @@ export function Findings({ findings, onDecide }: { findings: Finding[]; onDecide
         <input type="search" aria-label="Find" placeholder="Find an invoice, order or supplier" value={find} onChange={(e) => setFind(e.target.value)} />
         <select aria-label="Kind of mistake" value={check} onChange={(e) => setCheck(e.target.value)}><option value="">All kinds</option>{TYPES.map((t) => <option key={t.check} value={t.check}>{t.name}</option>)}</select>
         <select aria-label="Supplier" value={supplier} onChange={(e) => setSupplier(e.target.value)}><option value="">All suppliers</option>{[...new Set(findings.map((f) => f.supplier))].sort().map((s) => <option key={s}>{s}</option>)}</select>
-        <select aria-label="Result" value={status} onChange={(e) => setStatus(e.target.value)}><option value="">All results</option>{Object.entries(STATE).map(([id, n]) => <option key={id} value={id}>{n}</option>)}</select>
+      </div>
+      <div className="segment" role="group" aria-label="Result">
+        {[["", "All"], ...Object.entries(STATE)].map(([id, n]) => {
+          const many = matching.filter((f) => !id || state(f) === id).length;
+          return (many > 0 || id === status) && <button key={id} aria-pressed={status === id} onClick={() => { setStatus(id); setPicked(new Set()); }}>{n} <span>{many}</span></button>;
+        })}
       </div>
       <div className="bulk">
         <span>{chosen.length ? `${chosen.length} selected, ${cash(total)}` : `${rows.length} results`}</span>
@@ -38,7 +52,7 @@ export function Findings({ findings, onDecide }: { findings: Finding[]; onDecide
         <thead><tr>
           <th><input type="checkbox" aria-label="Select all that are waiting" disabled={!able.length} checked={able.length > 0 && chosen.length === able.length}
             onChange={(e) => setPicked(new Set(e.target.checked ? able.map((f) => f.id) : []))} /></th>
-          <th>Invoice</th><th>Supplier</th><th>Kind</th><th>What looked wrong</th><th>Result</th><th className="num">Amount</th></tr></thead>
+          {head("invoice_no", "Invoice")}{head("supplier", "Supplier")}<th>Kind</th><th>What looked wrong</th><th>Result</th>{head("amount", "Amount")}</tr></thead>
         <tbody>
           {rows.map((f) => (
             <tr key={f.id} onClick={(e) => { if (!(e.target as HTMLElement).closest("input,a")) go(findingPath(f)); }}>
@@ -67,21 +81,47 @@ export function FindingPage({ finding: f, findings, files, onDecide }: { finding
   // The next one down the list, or back to the top for any that were skipped.
   const next = open.find((x) => findings.indexOf(x) > findings.indexOf(f)) ?? open.find((x) => x.id !== f.id);
   const quote = f.quote && f.quote !== f.clause?.quote ? f.quote : "";
+  const all = findings.filter(canDecide);
+  const done = all.filter((x) => x.decision).length;
+  // Keys for working through the list: C claim, X don't claim, J next, K previous.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || (e.target as HTMLElement).closest("input,select,textarea,dialog")) return;
+      const k = e.key.toLowerCase(), i = findings.indexOf(f);
+      if (k === "j" && findings[i + 1]) go(findingPath(findings[i + 1]));
+      if (k === "k" && findings[i - 1]) go(findingPath(findings[i - 1]));
+      if ((k === "c" || k === "x") && canDecide(f) && !f.decision) onDecide([f.id], k === "c" ? "approved" : "rejected");
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [f, findings]);
   return (
     <section className="finding">
-      <div className="walk"><a href="#/findings">All results</a><span>{open.length ? `${open.length} waiting for your decision` : "Nothing is waiting for you"}</span>
+      <div className="walk"><a href="#/dashboard">All invoices</a><span>{open.length ? `${open.length} waiting for your decision` : "Nothing is waiting for you"}</span>
         {next ? <button className={f.decision || !canDecide(f) ? "" : "quiet"} onClick={() => go(findingPath(next))}>{f.decision || !canDecide(f) ? "Next error" : "Skip to next"}</button>
           : f.decision === "approved" && <button onClick={() => go("letters")}>Open letters</button>}</div>
       <header><h1>{f.invoice_no}: {f.verdict === "dismissed" ? "looked wrong, but is correct" : `${cash(f.amount)} ${f.verdict === "confirmed" ? "" : "may be "}${f.unpaid ? "overbilled" : "overpaid"}`}</h1><State f={f} /></header>
       <p className="lead">{[f.supplier, f.invoice_date, f.po_number].filter(Boolean).join(", ")}</p>
-      <div className="split wide">
-        <div>
+      <div className="progressline">
+        <progress aria-label="Decisions made" value={done} max={all.length || 1} />
+        <span>{done} of {all.length} decided</span>
+        <span className="keys"><kbd>C</kbd> claim <kbd>X</kbd> don't claim <kbd>J</kbd> next <kbd>K</kbd> previous</span>
+      </div>
+      <div className="workspace">
+        <nav className="queue" aria-label="Results">
+          <ul>{findings.map((x) => (
+            <li key={x.id}><a href={"#/" + findingPath(x)} aria-current={x.id === f.id ? "true" : undefined}>
+              <b>{x.supplier}</b><span className="num">{x.verdict === "dismissed" ? "" : cash(x.amount)}</span><small>{x.invoice_no}</small><State f={x} />
+            </a></li>
+          ))}</ul>
+        </nav>
+        <div className="doc">
           <div className="tabs" role="group" aria-label="Document">{tabs.map(([name, file], i) => <button key={file} className="quiet" aria-pressed={i === tab} onClick={() => setTab(i)}>{name}</button>)}</div>
           {tabs[tab] && <Viewer key={tabs[tab][1]} name={tabs[tab][1]} focus={f.id} />}
         </div>
         <aside className="proof">
           <h2>{f.verdict === "confirmed" ? "What is wrong" : f.verdict === "dismissed" ? "Why it is correct" : "Why the AI is not sure"}</h2>
-          <p>{f.signal}.</p>
+          <p className="signal">{f.signal}.</p>
           <p>{f.reason}</p>
           {f.unpaid && <p><b>No payment is recorded yet.</b> Ask for a corrected invoice before you pay.</p>}
           {canDecide(f) && <div className="decide">{f.decision

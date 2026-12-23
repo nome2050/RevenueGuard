@@ -72,9 +72,9 @@ def clean_payments(records: list[dict]) -> tuple[list[dict], str]:
             raise ValueError(f"the date {r['payment_date']} could not be read. Write dates like 2026-12-31")
         amount = number(r["amount"])
         # The whole payment is its identity: adding a file twice changes nothing, and numbers may start again every month.
-        key = "|".join((r["payment_id"], r["supplier"], r["invoice_no"], r["payment_date"], r["amount"], r["type"]))
-        seen[key] = seen.get(key, 0) + 1
         refund = amount < 0 or re.search("refund|credit", r["type"], re.I)
+        key = "|".join((r["payment_id"], name_key(r["supplier"]), r["invoice_no"], r["payment_date"], f"{abs(amount):.2f}", "refund" if refund else "payment"))
+        seen[key] = seen.get(key, 0) + 1
         out.append(r | {"id": key if r["payment_id"] else f"{key}|{seen[key]}", "amount": abs(amount), "type": "refund" if refund else "payment"})
     return out, f"{skipped} payment(s) without an invoice number or supplier were left out" if skipped else ""
 
@@ -117,14 +117,17 @@ def parse_invoice(text: str) -> Invoice | None:
     """The common layout, read without AI: code, description, quantity, price and amount in columns."""
     head = {k: m[1].strip() for k, pattern in HEAD.items() if (m := re.search(pattern, text, re.I))}
     total, tax = re.findall(TOTAL, text, re.I | re.M), re.findall(TAX, text, re.I | re.M)
-    lines, other = [], []
-    for row in text.splitlines():
+    if not total:
+        return None
+    lines, other = [], tax[1:]  # only one tax row is understood
+    for row in text[:[m.start() for m in re.finditer(TOTAL, text, re.I | re.M)][-1]].splitlines():
         cells = re.split(r"\s{2,}", row.strip())
         if len(cells) == 5 and all(re.fullmatch(AMOUNT, c) for c in cells[2:]):
             lines.append(Line(code=cells[0], description=cells[1], quantity=number(cells[2]), unit_price=number(cells[3]), amount=number(cells[4])))
-        elif len(cells) > 1 and re.fullmatch(AMOUNT, cells[-1]) and not re.match(rf"\s*(?:sub-?total|{TAX}|{TOTAL})", row, re.I):
+        elif re.search(rf"(?:^|\s)(?:[A-Z]{{3}}|[$€£])?\s?{AMOUNT}\s*(?:[A-Z]{{3}}|[$€£])?\s*$" if not lines else r"\d", row) and not any(
+                re.search(known, row, re.I) for known in (r"^\s*(?:sub-?total|net)\b", TAX, TOTAL, *HEAD.values())):
             other.append(row)
-    if not lines or not total or not {"supplier", "invoice_no", "invoice_date"} <= head.keys():
+    if not lines or not {"supplier", "invoice_no", "invoice_date"} <= head.keys():
         return None
     inv = Invoice(**head, total=number(total[-1]), tax=number(tax[-1]) if tax else 0, lines=lines)
     # Wrong sums are the supplier's mistake only if we read every row. With a row left over, the mistake could be ours.
@@ -257,6 +260,7 @@ def save(con, file: dict, spelling: dict[str, str]) -> str:
     text = "" if kind == "invoice" else flat(file["text"])
     con.execute("DELETE FROM passages WHERE document=?", (name,))
     con.execute("DELETE FROM contract_terms WHERE document=?", (name,))
+    con.execute("DELETE FROM readings WHERE document=?", (name,))
     con.executemany("INSERT INTO passages VALUES(?,?)", [(name, p) for p in passages(file["text"]) if text])
     lang = "ar" if len(re.findall("[\u0600-\u06FF]", text)) > 100 else "en"
     con.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?,?,?)", (name, kind, supplier, ref, lang, text, bool(file["pictures"]), json.dumps(file["rows"])))
@@ -295,15 +299,28 @@ def unpack(uploads: list[tuple[str, bytes]]) -> dict[str, bytes]:
     return out
 
 
+def free_name(name: str, data: bytes, taken: set[str]) -> str:
+    """Two suppliers may both send an invoice.pdf. The second becomes 'invoice (2).pdf'. The same file again keeps its name."""
+    path, new, n = PurePosixPath(name), name, 1
+    while new.lower() in taken or ((old := db.one("SELECT name FROM files WHERE name=? COLLATE NOCASE", (new,))) and (store() / old["name"]).read_bytes() != data):
+        n += 1
+        new = f"{path.stem} ({n}){path.suffix}"
+    taken.add(new.lower())
+    return new
+
+
 def load(uploads: list[tuple[str, bytes]]) -> list[str]:
     """Read and save files. Returns what needs attention. One bad file does not stop the others."""
-    ready, problems = [], []
-    for name, data in unpack(uploads).items():
+    db.init()
+    ready, problems, taken = [], [], set()
+    for given, data in unpack(uploads).items():
+        name = free_name(given, data, taken)
         try:
             ready.append(read(name, data))
+            if name != given:
+                problems.append(f"{given}: you already have a different file with this name, so both are kept and this one is called {name}")
         except Exception as e:
             problems.append(f"{name}: {llm.unavailable(e) or (str(e)[:200] if type(e) is ValueError else f'could not be read ({type(e).__name__})')}")
-    db.init()
     store().mkdir(parents=True, exist_ok=True)
     with db.connect() as con:
         known = [r[0] for r in con.execute("SELECT supplier FROM invoices UNION SELECT supplier FROM payments")]

@@ -4,6 +4,9 @@
                                           ^                                     |
                                           +------- weak answers, once ----------+
 
+There are two flows. "contract" takes every step. "invoice" checks each invoice only against itself:
+plan -> scan -> verify -> report. That is plain arithmetic, so it uses no AI.
+
 The AI plans, reads and investigates. Plain code scans, verifies and does all the maths.
 """
 import json
@@ -13,7 +16,7 @@ from collections import defaultdict
 from typing import Annotated, Literal, TypedDict
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import ModelCallLimitMiddleware, ModelRetryMiddleware
+from langchain.agents.middleware import ModelCallLimitMiddleware, wrap_model_call
 from langchain.agents.structured_output import ToolStrategy
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.config import get_stream_writer
@@ -28,6 +31,7 @@ from .tools import TOOLS, Verdict, Verdicts, list_payments, read_invoice, summar
 class State(TypedDict, total=False):
     """What the steps pass to each other."""
     question: str
+    flow: str                # "contract" or "invoice"
     checks: list[str]        # which of the six checks to run
     suppliers: list[str]     # for which suppliers
     leads: list[dict]        # what looks wrong
@@ -50,6 +54,9 @@ class Plan(BaseModel):
 
 def plan(state: State):
     question, known = state["question"], checks.suppliers()
+    if state["flow"] == "invoice":
+        show("step", flow="invoice", text="Plan: reconcile every invoice with itself. No contract and no AI needed")
+        return {"checks": ["math", "tax"], "suppliers": known, "round": 1, "verdicts": {}, "objections": {}}  # round 1: doubts go straight to a person
     if llm.enabled():
         p = llm.structured(Plan, "Decide which payment checks answer the question. Suppliers: " + json.dumps(known), question)
     else:
@@ -64,7 +71,7 @@ def plan(state: State):
 # ---- 2. read_contracts: prices, fees and discounts, each with its exact wording --------------------
 def read_contracts(state: State):
     new = db.rows("""SELECT * FROM files WHERE kind IN ('contract','amendment') AND supplier<>''
-                     AND name NOT IN (SELECT document FROM contract_terms)""")
+                     AND name NOT IN (SELECT document FROM readings WHERE reader=?)""", (config.MODEL or "offline",))
     for d in new:
         kept, rejected = contracts.extract(d)
         show("step", text=f"Read {d['name']} ({'Arabic' if d['lang'] == 'ar' else 'English'}): {kept} terms matched to the exact wording"
@@ -75,10 +82,14 @@ def read_contracts(state: State):
 
 # ---- 3. scan: SQL flags everything that looks wrong ------------------------------------------------
 def scan(state: State):
-    leads = checks.scan(state["checks"], state["suppliers"])
+    own = state["flow"] == "invoice"
+    leads = checks.scan(state["checks"], state["suppliers"], own)
     # Wrong sums and wrong tax are plain arithmetic, so code decides them and no AI is needed.
     sure = {x["id"]: {"verdict": x["verdict"], "reason": x["why"], "evidence_quote": ""} for x in leads if "verdict" in x}
-    show("step", text=f"Scanned the invoices with SQL: {len(leads)} things look wrong. {len(sure)} are wrong sums or tax, settled by code.")
+    if own:
+        show("step", text=f"Scanned {db.one('SELECT COUNT(*) n FROM invoices')['n']} invoices on their own: {len({x['invoice_no'] for x in leads})} with a sum or tax that is too high")
+    else:
+        show("step", text=f"Scanned the invoices with SQL: {len(leads)} things look wrong. {len(sure)} are wrong sums or tax, settled by code.")
     return {"leads": leads, "verdicts": sure}
 
 
@@ -121,13 +132,19 @@ def investigate(case: dict):
     except Exception as e:
         if llm.unavailable(e):  # no quota: stop the run, so that the last good results stay
             raise
-        say("error", text=f"This case could not be finished ({type(e).__name__}: {str(e)[:200]})")
+        say("error", text="The AI's answer could not be read, even after asking again. A person decides this case." if getattr(e, "status_code", None) == 400
+            else f"This case could not be finished ({type(e).__name__}: {str(e)[:200]})")
         found = []  # the verifier hands these leads to a person
     invoice = {x["id"]: x["invoice_no"] for x in case["leads"]}
     found = [v for v in found if v.lead_id in invoice]
     for v in found:
         say("verdict", invoice=invoice[v.lead_id], verdict=v.verdict, text=v.reason)
     return {"verdicts": {v.lead_id: v.model_dump() for v in found}}
+
+
+@wrap_model_call
+def retry_unreadable(request, answer):
+    return llm.ask_again(lambda n: answer(request.override(messages=[*request.messages, HumanMessage(llm.AGAIN)], model_settings={"temperature": .3 * n}) if n else request))
 
 
 def ask_agent(case: dict, say) -> list[Verdict]:
@@ -142,9 +159,7 @@ def ask_agent(case: dict, say) -> list[Verdict]:
             "not_read_yet": [p["name"] for p in papers if p["kind"] == "email"],
             "reviewer_objections": case["objections"]}
     agent = create_agent(llm.chat(), TOOLS, system_prompt=SYSTEM, response_format=ToolStrategy(Verdicts), middleware=[
-        ModelCallLimitMiddleware(run_limit=12),
-        # 400 means the provider could not read the AI's own answer. Asking again usually works.
-        ModelRetryMiddleware(max_retries=3, retry_on=lambda e: getattr(e, "status_code", None) == 400, on_failure="error")])
+        ModelCallLimitMiddleware(run_limit=12), retry_unreadable])
     answer, calls, start = [], {}, time.monotonic()
     for step in agent.stream({"messages": [HumanMessage(json.dumps(task, ensure_ascii=False))]}, stream_mode="updates"):
         for update in filter(None, step.values()):
@@ -208,10 +223,26 @@ def objection(lead: dict, v: dict | None, amount: float) -> str | None:
     return None
 
 
+def kept(state: State) -> list[dict]:
+    """Earlier results that this check does not replace, because it did not look at them."""
+    return [f for f in (json.loads(r["body"]) for r in db.rows("SELECT body FROM findings"))
+            if f["check"] not in state["checks"] or f["supplier"] not in state["suppliers"]
+            or (state["flow"] == "invoice" and f["check"] == "tax" and f["clause"])]  # this one was judged by the contract
+
+
 def verify(state: State):
     findings, objections = [], {}
     claimed, credited = defaultdict(float), defaultdict(float)  # per invoice, so no money is claimed twice
+    old = kept(state)
+    rejected = {d["finding_id"] for d in db.rows("SELECT finding_id FROM decisions WHERE decision='rejected'")}
+    counts = lambda id, verdict: verdict == "confirmed" and id not in rejected  # only a real claim may make another one smaller
+    for f in old:
+        if counts(f["id"], f["verdict"]):
+            claimed[f["invoice_no"]] += f["amount"]
+            credited[f["invoice_no"]] += f["credit"]
     for lead in state["leads"]:
+        if lead["id"] in {f["id"] for f in old}:
+            continue
         no, v = lead["invoice_no"], state["verdicts"].get(lead["id"])
         calc = checks.settle(lead, claimed[no], credited[no])
         problem = objection(lead, v, calc["amount"])
@@ -220,7 +251,7 @@ def verify(state: State):
             show("objection", invoice=no, text=problem)
         elif problem:  # still weak after a second look: a person decides
             v = {"verdict": "needs_review", "reason": problem, "evidence_quote": ""}
-        if v and v["verdict"] != "dismissed":
+        if v and counts(lead["id"], v["verdict"]):
             claimed[no] += calc["amount"]
             credited[no] += calc["credit"]
         if v:
@@ -236,12 +267,12 @@ def after_verify(state: State):
 
 # ---- 6. report: save the results ---------------------------------------------------------------------
 def report(state: State):
-    # A narrow question only replaces the results it asked about.
-    old = [json.loads(r["body"]) for r in db.rows("SELECT body FROM findings")]
-    findings = state["findings"] + [f for f in old if f["check"] not in state["checks"] or f["supplier"] not in state["suppliers"]]
+    findings = state["findings"] + kept(state)
     confirmed = [f for f in findings if f["verdict"] == "confirmed"]
     total = round(sum(f["amount"] for f in confirmed), 2)
-    body = {"question": state["question"], "mode": config.MODEL or "offline", "total": total, "leads": len(findings), "confirmed": len(confirmed)}
+    body = {"question": state["question"], "flow": state["flow"], "found": sum(f["verdict"] != "dismissed" for f in state["findings"]),
+            "full": state["checks"] == list(checks.CHECKS) and state["suppliers"] == checks.suppliers(),
+            "mode": "code" if state["flow"] == "invoice" else config.MODEL or "offline", "total": total, "leads": len(findings), "confirmed": len(confirmed)}
     amounts = {f["id"]: f["amount"] for f in findings if f["verdict"] != "dismissed"}
     with db.connect() as con:
         con.execute("DELETE FROM findings")
@@ -260,7 +291,7 @@ builder = StateGraph(State)
 for step in (plan, read_contracts, scan, investigate, verify, report):
     builder.add_node(step.__name__, step)
 builder.add_edge(START, "plan")
-builder.add_edge("plan", "read_contracts")
+builder.add_conditional_edges("plan", lambda s: "scan" if s["flow"] == "invoice" else "read_contracts", ["read_contracts", "scan"])
 builder.add_edge("read_contracts", "scan")
 builder.add_conditional_edges("scan", to_investigate, ["investigate", "verify"])
 builder.add_edge("investigate", "verify")
@@ -269,10 +300,10 @@ builder.add_edge("report", END)
 GRAPH = builder.compile()
 
 
-def run(question: str):
+def run(question: str, flow: str = "contract"):
     """Do one check. Yields what happens, live, and keeps it for the AI operations screen."""
     trace, start = [], time.monotonic()
-    for event in GRAPH.stream({"question": question}, {"max_concurrency": config.MAX_PARALLEL}, stream_mode="custom"):
+    for event in GRAPH.stream({"question": question, "flow": flow}, {"max_concurrency": config.MAX_PARALLEL}, stream_mode="custom"):
         trace.append(event | {"t": round(time.monotonic() - start, 1)})
         yield trace[-1]
     with db.connect() as con:

@@ -25,8 +25,8 @@ export function Letters({ letters }: { letters: Letter[] }) {
           </button>
         ))}
       </div>
-      <p className="subject" dir="auto">{letter.subject}</p>
-      <textarea aria-label={`Letter to ${letter.supplier}`} dir={letter.lang === "ar" ? "rtl" : "ltr"} value={text} onChange={(e) => setText(e.target.value)} />
+      <p key={letter.subject} className="subject" dir="auto">{letter.subject}</p>
+      <textarea key={letter.supplier} aria-label={`Letter to ${letter.supplier}`} dir={letter.lang === "ar" ? "rtl" : "ltr"} value={text} onChange={(e) => setText(e.target.value)} />
       <div className="actions">
         <button onClick={() => navigator.clipboard.writeText(`${letter.subject}\n\n${text}`).then(() => setCopied(true))}>{copied ? "Copied" : "Copy letter"}</button>
         <button className="quiet" onClick={download}>Download letter</button>

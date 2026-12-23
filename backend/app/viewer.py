@@ -28,6 +28,17 @@ def amount(n: float) -> str:
     return r"\b[^\d\n]{0,60}[^\n]{0,60}?" + re.escape(f"{n:,.2f}").replace(",", ",?").replace(r"\.00", r"(?:\.00?)?") + r"(?!\d)"
 
 
+def row_of(f: dict) -> str:
+    """A pattern for the invoice row of a finding. If the item is billed on several rows, its numbers decide which one."""
+    item = words(f"{f['code']} {f['description']}")
+    rows = db.rows("SELECT * FROM invoice_lines WHERE invoice_no=? AND code=? AND description=?", (f["invoice_no"], f["code"], f["description"]))
+    line = next((r for r in rows if r["line_no"] == f["line_no"]), None)
+    if len(rows) < 2 or not line:
+        return item
+    number = lambda n: r"(?<![\d.,])" + re.escape(f"{n:,.10g}").replace(",", ",?") + (r"(?:\.0+)?" if n == int(n) else "0*") + r"(?![\d.,]*\d)"
+    return item + "".join(r"[^\n]{0,20}?" + number(line[k]) for k in ("quantity", "unit_price", "amount"))
+
+
 def places(file: dict, findings: list[dict]) -> list[dict]:
     """What to look for in this file, and the finding it belongs to."""
     out = []
@@ -35,7 +46,7 @@ def places(file: dict, findings: list[dict]) -> list[dict]:
         mark = {"finding": f["id"], "verdict": f["verdict"], "amount": f["amount"], "invoice_no": f["invoice_no"], "label": f["signal"]}
         if file["kind"] == "invoice" and file["ref"] in (f["invoice_no"], f["related_invoice"]):
             inv = db.one("SELECT * FROM invoices WHERE invoice_no=?", (file["ref"],))
-            pattern = (words(f"{f['code']} {f['description']}") if f["line_no"] else checks.TAX + amount(inv["tax"]) if f["check"] == "tax"
+            pattern = (row_of(f) if f["line_no"] else checks.TAX + amount(inv["tax"]) if f["check"] == "tax"
                        else r"(?<!\w)(?:total|amount due)" + amount(inv["total"]))
             out.append({"mark": mark, "find": pattern, "row": True})
         elif file["kind"] == "payments":

@@ -12,10 +12,10 @@
 
 Run the check with the model **before** the meeting. The result is saved.
 
-1. **Overview.** "You overpaid suppliers by $16,050." Five invoices, five suppliers, one story each. Read out "How it works": add files, AI checks them, you decide, claim it back.
+1. **Invoices.** Five invoices, five suppliers, one story each. "You overpaid suppliers by $16,050." Select an invoice to open it. Read out "How it works": add files, AI checks them, you decide, claim it back.
 2. **Review errors.** Open NJ-1012: the wrong line is marked, 1,000 brackets at 49.50 instead of 45.00. The Contract tab marks the clause in the Arabic contract. Choose *Claim it back*.
 3. **The two that are not errors.** FA-1008 looked wrong, but an email approved the fee. HZ-1008 is unclear, so the app leaves it to a person.
-4. **AI operations.** Press Play, or use "Jump to", and show the agent choosing its tools.
+4. **AI operations.** The map shows the whole application and replays the last check by itself. Use "Jump to" to show the agent choosing its tools.
 5. **Letters.** Show the Arabic letter to Najd. Nothing is sent.
 6. **Optional live question** (Check payments): *Did Horizon Facilities Services charge the wrong prices?* Only the results it asks about are replaced.
 

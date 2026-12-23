@@ -2,6 +2,8 @@ export type Status = {
   mode: "model" | "offline"; model: string; contracts: number;
   vision: string; currency: string; spend: number; invoices: number; payments: number; problems?: string[];
 };
+/** What a check compares: everything with the contract, or each invoice only with itself. */
+export type Flow = "contract" | "invoice";
 export type Finding = {
   id: string; check: string; supplier: string; invoice_no: string; invoice_date: string; po_number: string;
   related_invoice?: string | null; line_no?: number | null; description?: string; signal: string; reason: string;
@@ -12,10 +14,10 @@ export type Finding = {
 export type TraceEvent = {
   kind: "step" | "case" | "tool" | "verdict" | "objection" | "error" | "model" | "done" | "failed";
   text?: string; case?: string; why?: string; tool?: string; args?: Record<string, unknown>; result?: string;
-  t?: number; seconds?: number; tokens?: number; model?: string; invoice?: string; verdict?: Finding["verdict"];
+  flow?: Flow; t?: number; seconds?: number; tokens?: number; model?: string; invoice?: string; verdict?: Finding["verdict"];
 };
 export type Report = {
-  question: string; mode: string; total: number; leads: number; confirmed: number; at: string;
+  question: string; mode: string; offline: boolean; stale?: boolean; flow?: Flow; found?: number; total: number; leads: number; confirmed: number; at: string;
   findings: Finding[]; trace: TraceEvent[]; gaps: string[];
 };
 export type FileRow = {
@@ -72,8 +74,8 @@ export const api = {
     return call<Status>("/upload", { method: "POST", body: form }).then(withCurrency);
   },
   decide: (ids: string[], decision: "approved" | "rejected" | "open") => call<Report>("/decisions", json({ ids, decision })),
-  async investigate(question: string, onEvent: (e: TraceEvent) => void) {
-    const r = await fetch("/api/investigate", json({ question }));
+  async investigate(question: string, flow: Flow, onEvent: (e: TraceEvent) => void) {
+    const r = await fetch("/api/investigate", json({ question, flow }));
     if (!r.ok || !r.body) throw new Error((await r.json().catch(() => null))?.detail ?? "The investigation could not start.");
     const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
     let rest = "";
@@ -103,6 +105,7 @@ export const state = (f: Finding) =>
 export const STATE: Record<string, string> = {
   error: "Overpaid", judge: "Not sure", fine: "Correct", approved: "Claiming back", rejected: "Not claiming",
 };
+export const canDecide = (f: Finding) => f.verdict !== "dismissed" && f.amount > 0;
 /** What still needs a yes or no from a person, largest first. */
 export const waiting = (findings: Finding[]) => findings.filter((f) => f.verdict !== "dismissed" && f.amount > 0 && !f.decision);
 export const findingPath = (f: Finding) => "findings/" + encodeURIComponent(f.id);

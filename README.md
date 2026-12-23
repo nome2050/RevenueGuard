@@ -59,12 +59,22 @@ GROQ_API_KEY=your-key
 
 With the AI on, contract text, scans and the records being investigated are sent to that provider.
 
+## Two ways to check
+
+| Flow | What it checks | Uses the AI |
+|---|---|---|
+| **Invoice and contract** | All six checks. Agents investigate what seems wrong | Yes |
+| **Invoice only** | Each invoice against itself: every line, the total, and the tax rate printed on it | No, it is plain arithmetic |
+
+You choose when you upload, or on the Check payments screen. An invoice-only check keeps the results of earlier contract checks.
+
 ## How it works
 
 ```mermaid
 flowchart LR
   Q[Question] --> P[Plan]
   P --> C[Read contracts]
+  P -- invoice only --> S
   C --> S[Scan with SQL]
   S --> I[Investigate: one agent per supplier]
   I --> V[Verify in code]
@@ -104,6 +114,8 @@ The two AI runs were made on 2026-12-23, before the backend was simplified, and 
 - **Dates and amounts** in these lists: 2026-12-31 and 1,234.50. Anything unclear is refused with a reason, never guessed.
 - **Invoices:** the common column layout is read by code. Other layouts need the AI, and are accepted only if the sums work and every number is really printed on the invoice.
 - **Contracts:** offline mode only understands contracts worded like the samples. Others need the AI.
+
+**Upload and check** at the top adds your files and starts the agent. If a file cannot be used, it shows why and waits for you. To add files without a check, use the Files screen.
 
 To try uploads, add the files in `sample_extra/`: a crooked scan (needs the AI), an Excel invoice, their payments, and an invoice with wrong sums.
 

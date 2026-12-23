@@ -102,6 +102,7 @@ def original_file(name: str):
 # ---- the check ---------------------------------------------------------------------------------------
 class Question(BaseModel):
     question: str = Field(min_length=3, max_length=500)
+    flow: Literal["contract", "invoice"] = "contract"
 
 
 @app.post("/api/investigate", dependencies=[Depends(one_at_a_time)])
@@ -111,7 +112,7 @@ def investigate(q: Question):
 
     def events():
         try:
-            for e in graph.run(q.question):
+            for e in graph.run(q.question, q.flow):
                 yield json.dumps(e, ensure_ascii=False) + "\n"
         except Exception as e:
             text = f"{llm.unavailable(e) or f'{type(e).__name__}: {str(e)[:300]}.'} Nothing was changed: your last results are still here."
@@ -129,12 +130,29 @@ def findings() -> list[dict]:
 @app.get("/api/report")
 def report():
     run = db.one("SELECT at, body, trace FROM runs ORDER BY id DESC LIMIT 1")
-    return run and {**json.loads(run["body"]), "at": run["at"], "trace": json.loads(run["trace"] or "[]"), "findings": findings(), "gaps": checks.gaps()}
+    # An invoice-only check keeps the earlier contract results, so say if those came from the offline rules.
+    judged = db.one("SELECT json_extract(body,'$.mode') AS mode FROM runs WHERE json_extract(body,'$.mode')<>'code' ORDER BY id DESC LIMIT 1")
+    # Files that came after the last full check, so the saved amounts may be out of date.
+    stale = db.one("""SELECT 1 FROM audit_log WHERE action='files loaded' AND json_extract(detail,'$.files')>0 AND id > COALESCE(
+                      (SELECT MAX(id) FROM audit_log WHERE action='investigation finished' AND json_extract(detail,'$.full')),
+                      (SELECT MAX(id) FROM audit_log WHERE action='investigation finished'))""")
+    return run and {**json.loads(run["body"]), "stale": bool(stale), "offline": bool(judged) and judged["mode"] == "offline", "at": run["at"], "trace": json.loads(run["trace"] or "[]"), "findings": findings(), "gaps": checks.gaps()}
 
 
 class Decision(BaseModel):
     ids: list[str]
     decision: Literal["approved", "rejected", "open"]
+
+
+def too_much(con, ids: list[str]) -> None:
+    """All claims on one invoice together may not be more than was paid for it, or billed if it is not paid yet."""
+    approved = {r["finding_id"] for r in con.execute("SELECT finding_id FROM decisions WHERE decision='approved'")}
+    found = [json.loads(r["body"]) for r in con.execute("SELECT body FROM findings")]
+    for no in {f["invoice_no"] for f in found if f["id"] in ids}:
+        most = con.execute("""SELECT COALESCE((SELECT SUM(CASE type WHEN 'refund' THEN -p.amount ELSE p.amount END) FROM payments p
+                              WHERE p.invoice_no=i.invoice_no AND p.supplier=i.supplier), i.total) FROM invoices i WHERE invoice_no=?""", (no,)).fetchone()[0]
+        if sum(f["amount"] for f in found if f["invoice_no"] == no and f["id"] in approved) > most + 0.01:
+            raise HTTPException(409, f"Together, the claims on {no} would be more than was paid. Undo another claim on {no} first.")
 
 
 @app.post("/api/decisions")
@@ -147,6 +165,8 @@ def decide(d: Decision):
             con.execute("DELETE FROM decisions WHERE finding_id=?", (i,))
             if d.decision != "open":
                 con.execute("INSERT INTO decisions VALUES(?,?,?)", (i, d.decision, amounts[i]))
+        if d.decision == "approved":
+            too_much(con, d.ids)
     db.log("reviewer", d.decision, d.ids)
     return report()
 

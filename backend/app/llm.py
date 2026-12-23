@@ -13,15 +13,30 @@ def enabled() -> bool:
 
 
 @lru_cache
-def chat(name: str = "", max_tokens: int = 2500):
+def chat(name: str = "", max_tokens: int = 2500, temperature: float = 0):
     name = name or config.MODEL
     extra = {"reasoning_effort": "none" if "qwen" in name else "low"} if name.startswith("groq:") else {}
-    return init_chat_model(name, max_retries=8, timeout=90, temperature=0, max_tokens=max_tokens, **extra)
+    return init_chat_model(name, max_retries=8, timeout=90, temperature=temperature, max_tokens=max_tokens, **extra)
+
+
+AGAIN = "Your last answer could not be read. Call one of the tools you were given, by its exact name, with valid JSON."
+
+
+def ask_again(ask, tries: int = 4):
+    """Status 400 means the provider could not read the AI's own answer. The same request would often fail
+    the same way, so ask() gets the number of the try and makes each one a little different."""
+    for n in range(tries):
+        try:
+            return ask(n)
+        except Exception as e:
+            if getattr(e, "status_code", None) != 400 or n == tries - 1:
+                raise
 
 
 def structured(schema, system: str, user: str):
     """An answer in a fixed form."""
-    return chat().with_structured_output(schema, method="function_calling").invoke([("system", system), ("user", user)])
+    return ask_again(lambda n: chat("", 2500, .3 * n).with_structured_output(schema, method="function_calling").invoke(
+        [("system", system), ("user", user), *([("user", AGAIN)] if n else [])]))
 
 
 def cached(model: str, *content: bytes, ask) -> str:

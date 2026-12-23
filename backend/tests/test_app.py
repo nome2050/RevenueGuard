@@ -161,6 +161,51 @@ def test_wrong_sums_need_every_row_to_be_read():
     assert "with certainty" in files.load([bill(lines="AC-BLT   Bolt   100   12.00   1,200.00\nDelivery   50.00", total="1,250.00")])[0]
 
 
+@pytest.mark.parametrize("row", ["AC-FEE   Handling   1   USD 300.00   USD 300.00", "Delivery 300.00", "Delivery charge   USD 300.00", "Delivery 300.00 USD", "VAT 25%   USD 300.00"])
+def test_a_row_we_cannot_read_is_never_the_suppliers_mistake(row):
+    files.clear()
+    for lines in (f"AC-BLT   Bolt   100   12.00   1,200.00\n{row}", f"{row}\nAC-BLT   Bolt   100   12.00   1,200.00"):
+        assert "with certainty" in files.load([bill(lines=lines, total="1,500.00")])[0]
+
+
+def test_withholding_tax_is_not_vat():
+    assert sums(contract="Contract with Acme Parts. Withholding tax of 5% applies to payments abroad.") == {}
+
+
+TWICE = "1,Acme Parts,A-1,2026-07-01,1200,payment\n2,Acme Parts,A-2,2026-07-02,1200,payment\n"
+
+
+def test_a_doubtful_duplicate_does_not_hide_a_price_error():
+    no_order = [(name, text.replace(b"PO number: PO-1\n", b"")) for name, text in (bill("A-1"), bill("A-2", day="2026-06-10"))]
+    assert acme(*no_order, terms=[PRICE], paid=TWICE) == {"duplicate:A-2:0": 1200, "price:A-1:1": 200, "price:A-2:1": 200}
+    assert approve("price:A-2:1").status_code == 200
+    assert approve("duplicate:A-2:0").status_code == 409  # 1,400 on a payment of 1,200
+    assert sum(x["total"] for x in client.get("/api/letters").json()) == 200
+
+
+def test_an_unpaid_copy_is_worth_its_total():
+    found = acme(bill("A-1"), bill("A-2", day="2026-06-10"), terms=[PRICE], paid="1,Acme Parts,A-1,2026-07-01,1200,payment\n")
+    assert found["duplicate:A-2:0"] == 1200 and found["price:A-2:1"] == 0
+
+
+def test_new_files_make_the_results_out_of_date():
+    acme(bill(), terms=[PRICE], paid="1,Acme Parts,A-1,2026-07-01,1200,payment\n")
+    stale = lambda: client.get("/api/report").json()["stale"]
+    assert not stale()
+    files.load([("refund.csv", (PAID + "9,Acme Parts,A-1,2026-08-01,200,refund\n").encode())])
+    assert stale()
+    ask("Was anything paid twice?")
+    assert stale()  # a narrow check does not renew the other results
+    ask()
+    assert not stale()
+
+
+def test_the_right_one_of_two_rows_is_marked():
+    acme(bill(lines="AC-BLT   Bolt   100   10.00   1,000.00\nAC-BLT   Bolt   100   12.00   1,200.00", total="2,200.00"), terms=[PRICE])
+    v = client.get("/api/files/A-1.txt/view").json()
+    assert ["12.00" in v["lines"][m["row"]] for m in v["marks"]] == [True]
+
+
 def test_letter_for_an_unpaid_invoice():
     found = sums(line="1,300.00", tax="", total="1,300.00")
     approve(*found)
@@ -184,11 +229,21 @@ def test_same_file_name_in_two_folders():
     assert files.unpack([("all.zip", out.getvalue())]) == {"contract.txt": b"one", "Zeta - contract.txt": b"two"}
 
 
+def test_another_file_with_the_same_name_is_kept_too():
+    files.clear()
+    first, second = bill("A-1")[1], bill("A-2")[1]
+    assert files.load([("invoice.txt", first)]) == files.load([("invoice.txt", first)]) == []
+    assert "invoice (2).txt" in files.load([("invoice.txt", second)])[0]
+    assert {f["ref"] for f in client.get("/api/files").json()} == {"A-1", "A-2"}
+    assert client.get("/api/files/invoice.txt/original").content == first
+
+
 def test_payment_lists():
     files.clear()
     jan, feb = (("jan.csv", (PAID + "1,Acme,A-1,2026-01-05,100,payment\n").encode()), ("feb.csv", (PAID + "1,Acme,A-1,2026-02-05,100,payment\n").encode()))
     assert files.load([jan, feb, jan]) == [] and len(db.rows("SELECT * FROM payments")) == 2  # numbers start again each month, the same file adds nothing
     assert "without an invoice number" in files.load([("p.csv", (PAID + "3,Acme,,2026-01-05,9000,payment\n").encode())])[0]
+    assert files.load([("other.csv", (PAID + '1,"ACME, Ltd",A-1,2026-01-05,"100.00",Payment\n').encode())]) == [] and len(db.rows("SELECT * FROM payments")) == 2
     for bad in ("4,Acme,A-1,05/01/2026,100,payment", '5,Acme,A-1,2026-01-05,"1.234,50",payment'):  # refused, never guessed
         assert "could not be read" in files.load([("p.csv", (PAID + bad).encode())])[0]
     assert "not a list of payments" in files.load([("p.csv", b"Supplier,Invoice no,Payment date,Amount (SAR)\nAcme,A-1,2026-01-05,4500\n")])[0]
@@ -382,6 +437,58 @@ def test_ai_agent_and_verifier(monkeypatch):
     assert (run["sent_back"], run["failed"], run["model_calls"], run["tokens"]) == (5, 0, 20, 200)
 
 
+def test_an_unreadable_answer_is_asked_again_differently(monkeypatch):
+    seen = []
+
+    class Picky(ScriptedModel):
+        def bind_tools(self, tools, **kwargs):
+            return self.bind(temperature=kwargs.get("temperature", 0))
+
+        def _generate(self, messages, stop=None, run_manager=None, temperature=0, **kwargs):
+            seen.append((temperature, messages[-1].content == llm.AGAIN))
+            if not temperature:  # the same request always fails the same way
+                raise failure(400)
+            return super()._generate([m for m in messages if m.content != llm.AGAIN])
+    use_ai(monkeypatch, Picky())
+    monkeypatch.setattr(config, "MAX_PARALLEL", 1)
+    events, rep = ask("Did we pay any invoice twice?")
+    assert rep["total"] == 24500 and not any(e["kind"] == "error" for e in events)
+    assert seen[:2] == [(0, False), (.3, True)]
+
+
+def test_one_unreadable_answer_does_not_stop_the_plan(monkeypatch):
+    tries = []
+
+    class Fake:
+        error = failure(400)
+
+        def with_structured_output(self, *a, **k):
+            return self
+
+        def invoke(self, messages):
+            tries.append(messages)
+            if len(tries) == 1:
+                raise self.error
+            return "a plan"
+    monkeypatch.setattr(llm, "chat", lambda *a: Fake())
+    assert llm.structured(graph.Plan, "s", "u") == "a plan" and len(tries) == 2
+    tries.clear()
+    Fake.error = failure(429)
+    with pytest.raises(RuntimeError):  # without quota it is not asked again
+        llm.structured(graph.Plan, "s", "u")
+    assert len(tries) == 1
+
+
+def test_contracts_are_read_again_by_another_reader(monkeypatch):
+    ask()
+    before = len(db.rows("SELECT * FROM contract_terms"))
+    assert any("already read" in e.get("text", "") for e in ask()[0])
+    use_ai(monkeypatch, ScriptedModel())
+    events, _ = ask("Did we pay any invoice twice?")
+    assert any(e.get("text", "").startswith("Read contract") for e in events)
+    assert len(db.rows("SELECT * FROM contract_terms")) == before  # replaced, not added
+
+
 def test_a_failing_ai_leaves_the_case_to_a_person(monkeypatch):
     use_ai(monkeypatch, ScriptedModel(failures=[TimeoutError("no answer")] * 50))
     _, rep = ask("Did we pay any invoice twice?")
@@ -400,8 +507,47 @@ def test_no_quota_keeps_the_last_results(monkeypatch):
 def test_a_general_question_runs_every_check(monkeypatch):
     use_ai(monkeypatch, None)
     monkeypatch.setattr(graph, "show", lambda *a, **k: None)
-    assert graph.plan({"question": "Are we losing money anywhere?"})["checks"] == list(checks.CHECKS)  # although the AI chose only one
-    assert graph.plan({"question": "Was anything paid twice?"})["checks"] == ["duplicate"]
+    assert graph.plan({"question": "Are we losing money anywhere?", "flow": "contract"})["checks"] == list(checks.CHECKS)  # although the AI chose only one
+    assert graph.plan({"question": "Was anything paid twice?", "flow": "contract"})["checks"] == ["duplicate"]
+
+
+def reconcile():
+    r = client.post("/api/investigate", json={"question": "Reconcile each invoice", "flow": "invoice"})
+    return [json.loads(x) for x in r.text.splitlines()], client.get("/api/report").json()
+
+
+def test_invoice_only_needs_no_contract_and_no_ai(monkeypatch):
+    files.clear()
+    bill = "INVOICE\nSupplier: Solo Ltd\nInvoice no: S-1\nInvoice date: 2026-06-01\nCode   Description   Quantity   Unit price   Amount\nA   Bolt   10   10.00   {line}\nVAT 10%   {tax}\nTotal due (USD)   {total}"
+    assert files.load([("s1.txt", bill.format(line="120.00", tax="12.00", total="132.00").encode()),
+                       ("s2.txt", bill.replace("S-1", "S-2").format(line="100.00", tax="15.00", total="115.00").encode()),
+                       ("s3.txt", bill.replace("S-1", "S-3").format(line="100.00", tax="10.00", total="110.00").encode())]) == []
+    monkeypatch.setattr(config, "MODEL", "a-model")
+    monkeypatch.setattr(llm, "chat", lambda *a: pytest.fail("the AI was used"))
+    monkeypatch.setattr(llm, "structured", lambda *a: pytest.fail("the AI was used"))
+    events, rep = reconcile()
+    assert events[-1]["kind"] == "done"
+    assert {(f["invoice_no"], f["check"], f["amount"]) for f in rep["findings"]} == {("S-1", "math", 22.0), ("S-2", "tax", 5.0)}
+    assert (rep["mode"], rep["found"], rep["offline"]) == ("code", 2, False)
+
+
+def test_invoice_only_keeps_the_contract_results():
+    _, before = ask()
+    events, after = reconcile()
+    assert not any("Read contract" in e.get("text", "") or e.get("case") for e in events)
+    assert after["findings"] == before["findings"] and after["offline"]
+
+
+def test_two_checks_never_claim_more_than_was_paid():
+    files.clear()
+    bill = "INVOICE\nSupplier: Acme Parts\nInvoice no: {}\nInvoice date: {}\nPO number: PO-1\nCode   Description   Quantity   Unit price   Amount\nB   Bolt   100   12.00   1,200.00\nTotal due (USD)   1,200.00"
+    files.load([("a.txt", bill.format("A-1", "2026-06-01").encode()), ("b.txt", bill.format("A-2", "2026-06-10").encode()),
+                ("p.csv", b"payment_id,supplier,invoice_no,payment_date,amount,type\n1,Acme Parts,A-1,2026-07-01,1200,payment\n2,Acme Parts,A-2,2026-07-02,1200,payment")])
+    with db.connect() as con:
+        con.execute("INSERT INTO contract_terms(document,supplier,type,code,name,amount,quote) VALUES('c','Acme Parts','price','B','Bolt',10,'the clause')")
+    ask("Are any prices wrong?")
+    _, rep = ask("Was anything paid twice?")
+    assert sum(f["amount"] for f in rep["findings"] if f["invoice_no"] == "A-2") == 1200
 
 
 def test_large_payment_list_is_quick():

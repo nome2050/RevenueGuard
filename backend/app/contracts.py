@@ -68,5 +68,7 @@ def extract(doc: dict) -> tuple[int, int]:
         if grounded(t, doc["text"]) and (since or doc["kind"] == "contract" or t.type not in ("price", "fee")):
             rows.append((doc["name"], doc["supplier"], t.type, t.code, t.name, t.amount, t.percent, t.days, t.min_quantity, since, flat(t.quote)))
     with db.connect() as con:
+        con.execute("DELETE FROM contract_terms WHERE document=?", (doc["name"],))
+        con.execute("INSERT OR REPLACE INTO readings VALUES(?,?)", (doc["name"], config.MODEL or "offline"))
         con.executemany("INSERT INTO contract_terms(document,supplier,type,code,name,amount,percent,days,min_quantity,effective_from,quote) VALUES(?,?,?,?,?,?,?,?,?,?,?)", rows)
     return len(rows), len(terms) - len(rows)
