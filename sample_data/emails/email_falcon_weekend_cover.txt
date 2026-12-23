@@ -1,0 +1,12 @@
+From: it.manager@alwaha.example
+To: service@falcon-it.example
+Subject: Weekend cover for the server move
+
+Hi team,
+
+I approve the weekend cover fee of USD 1,800.00 for purchase order PO-4043. Please go ahead on Friday and add it to your invoice.
+
+Thanks,
+IT Manager, Al Waha Trading Group
+
+Supplier: Falcon IT Services

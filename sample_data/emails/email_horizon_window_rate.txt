@@ -1,0 +1,10 @@
+From: accounts@horizon-facilities.example
+To: procurement@alwaha.example
+Subject: Window cleaning rate
+
+Hello,
+
+As discussed by phone with your site manager, the window cleaning rate (code HZ-WIN) is now USD 9.00 per square metre. Invoice HZ-1008 uses the new rate.
+
+Regards,
+Horizon Facilities Services

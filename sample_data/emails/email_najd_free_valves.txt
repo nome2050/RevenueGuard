@@ -1,0 +1,10 @@
+From: procurement@alwaha.example
+To: sales@najd-industrial.example
+Subject: Invoice NJ-1009
+
+Dear Najd Industrial Supplies,
+
+We confirm that for invoice NJ-1009 we accept 20 free valves in place of the early payment discount. We will pay the full amount this week.
+
+Regards,
+Procurement, Al Waha Trading Group

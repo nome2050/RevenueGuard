@@ -1,0 +1,10 @@
+From: ops@gulf-logistics.example
+To: warehouse@alwaha.example
+Subject: Holiday hours
+
+Hello,
+
+Our depots close early during the national holiday. Deliveries resume the next working day.
+
+Regards,
+Gulf Logistics Co.

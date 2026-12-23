@@ -1,0 +1,237 @@
+{
+ "seed": 2026,
+ "total": 92000.0,
+ "cases": [
+  {
+   "invoice_no": "GL-1004",
+   "check": "duplicate",
+   "verdict": "confirmed",
+   "amount": 8400.0,
+   "why": "same invoice paid twice"
+  },
+  {
+   "invoice_no": "FA-1020",
+   "check": "duplicate",
+   "verdict": "confirmed",
+   "amount": 6500.0,
+   "why": "same invoice paid twice"
+  },
+  {
+   "invoice_no": "NJ-1005A",
+   "check": "duplicate",
+   "verdict": "confirmed",
+   "amount": 9600.0,
+   "why": "billed again under an altered number"
+  },
+  {
+   "invoice_no": "RS-1022",
+   "check": "duplicate",
+   "verdict": "dismissed",
+   "amount": 0,
+   "why": "second payment was already refunded"
+  },
+  {
+   "invoice_no": "HZ-1013",
+   "check": "duplicate",
+   "verdict": "dismissed",
+   "amount": 0,
+   "why": "two sites, two purchase orders"
+  },
+  {
+   "invoice_no": "GL-1020",
+   "check": "price",
+   "verdict": "confirmed",
+   "amount": 6000.0,
+   "why": "charged above contract price"
+  },
+  {
+   "invoice_no": "GL-1008",
+   "check": "price",
+   "verdict": "confirmed",
+   "amount": 5400.0,
+   "why": "charged above contract price"
+  },
+  {
+   "invoice_no": "GL-1003",
+   "check": "price",
+   "verdict": "confirmed",
+   "amount": 6600.0,
+   "why": "charged above contract price"
+  },
+  {
+   "invoice_no": "NJ-1012",
+   "check": "price",
+   "verdict": "confirmed",
+   "amount": 4500.0,
+   "why": "charged above contract price"
+  },
+  {
+   "invoice_no": "NJ-1015",
+   "check": "price",
+   "verdict": "confirmed",
+   "amount": 3600.0,
+   "why": "charged above contract price"
+  },
+  {
+   "invoice_no": "FA-1018",
+   "check": "price",
+   "verdict": "confirmed",
+   "amount": 3600.0,
+   "why": "charged above contract price"
+  },
+  {
+   "invoice_no": "FA-1006",
+   "check": "price",
+   "verdict": "confirmed",
+   "amount": 4500.0,
+   "why": "charged above contract price"
+  },
+  {
+   "invoice_no": "RS-1006",
+   "check": "price",
+   "verdict": "confirmed",
+   "amount": 4000.0,
+   "why": "charged above contract price, before the amendment"
+  },
+  {
+   "invoice_no": "RS-1015",
+   "check": "price",
+   "verdict": "dismissed",
+   "amount": 0,
+   "why": "signed amendment raised the price from 1 July"
+  },
+  {
+   "invoice_no": "RS-1019",
+   "check": "price",
+   "verdict": "dismissed",
+   "amount": 0,
+   "why": "signed amendment raised the price from 1 July"
+  },
+  {
+   "invoice_no": "HZ-1008",
+   "check": "price",
+   "verdict": "needs_review",
+   "amount": 900,
+   "why": "supplier claims a verbal agreement; no signed amendment"
+  },
+  {
+   "invoice_no": "GL-1017",
+   "check": "fee",
+   "verdict": "confirmed",
+   "amount": 1900,
+   "why": "fuel is included in the price"
+  },
+  {
+   "invoice_no": "GL-1010",
+   "check": "fee",
+   "verdict": "confirmed",
+   "amount": 2100,
+   "why": "fuel is included in the price"
+  },
+  {
+   "invoice_no": "GL-1019",
+   "check": "fee",
+   "verdict": "confirmed",
+   "amount": 1800,
+   "why": "fuel is included in the price"
+  },
+  {
+   "invoice_no": "HZ-1009",
+   "check": "fee",
+   "verdict": "confirmed",
+   "amount": 1500,
+   "why": "administration is included in the price"
+  },
+  {
+   "invoice_no": "HZ-1010",
+   "check": "fee",
+   "verdict": "confirmed",
+   "amount": 1500,
+   "why": "administration is included in the price"
+  },
+  {
+   "invoice_no": "HZ-1015",
+   "check": "fee",
+   "verdict": "confirmed",
+   "amount": 1000,
+   "why": "call-out fee is capped at USD 500"
+  },
+  {
+   "invoice_no": "HZ-1003",
+   "check": "fee",
+   "verdict": "confirmed",
+   "amount": 1000,
+   "why": "call-out fee is capped at USD 500"
+  },
+  {
+   "invoice_no": "FA-1019",
+   "check": "fee",
+   "verdict": "confirmed",
+   "amount": 2000,
+   "why": "not in contract; USD 1,000 already credited"
+  },
+  {
+   "invoice_no": "FA-1008",
+   "check": "fee",
+   "verdict": "dismissed",
+   "amount": 0,
+   "why": "buyer approved the fee in writing"
+  },
+  {
+   "invoice_no": "RS-1010",
+   "check": "discount",
+   "verdict": "confirmed",
+   "amount": 3150.0,
+   "why": "volume discount not applied"
+  },
+  {
+   "invoice_no": "RS-1002",
+   "check": "discount",
+   "verdict": "confirmed",
+   "amount": 4200.0,
+   "why": "volume discount not applied"
+  },
+  {
+   "invoice_no": "NJ-1008",
+   "check": "discount",
+   "verdict": "confirmed",
+   "amount": 2250.0,
+   "why": "paid early but discount not taken"
+  },
+  {
+   "invoice_no": "NJ-1004",
+   "check": "discount",
+   "verdict": "confirmed",
+   "amount": 2700.0,
+   "why": "paid early but discount not taken"
+  },
+  {
+   "invoice_no": "FA-1021",
+   "check": "discount",
+   "verdict": "confirmed",
+   "amount": 2520.0,
+   "why": "paid early but discount not taken"
+  },
+  {
+   "invoice_no": "FA-1004",
+   "check": "discount",
+   "verdict": "confirmed",
+   "amount": 1680.0,
+   "why": "paid early but discount not taken"
+  },
+  {
+   "invoice_no": "RS-1014",
+   "check": "discount",
+   "verdict": "dismissed",
+   "amount": 0,
+   "why": "printed cartons are excluded from the volume discount"
+  },
+  {
+   "invoice_no": "NJ-1009",
+   "check": "discount",
+   "verdict": "dismissed",
+   "amount": 0,
+   "why": "discount was exchanged for free stock"
+  }
+ ]
+}
