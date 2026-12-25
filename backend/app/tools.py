@@ -46,7 +46,7 @@ def search_documents(query: str, supplier: str) -> str:
 @tool
 def query_data(sql: str) -> str:
     """Run one read-only SQLite SELECT when the other tools are not enough. Tables:
-    invoices(invoice_no,supplier,invoice_date,po_number,note,total), invoice_lines(invoice_no,line_no,code,description,
+    invoices(invoice_no,supplier,invoice_date,po_number,note,total,currency), invoice_lines(invoice_no,line_no,code,description,
     quantity,unit_price,amount), payments(payment_id,supplier,invoice_no,payment_date,amount,type,memo),
     purchase_orders(po_number,supplier,order_date,description,approved_by),
     contract_terms(document,supplier,type,code,name,amount,percent,days,min_quantity,effective_from,quote)."""
@@ -77,6 +77,8 @@ def summary(name: str, text: str) -> str:
         r = json.loads(text)
     except ValueError:
         return text[:200]
+    if not isinstance(r, (dict, list)):  # a plain number from calculate, say
+        return text[:200]
     if "error" in r:
         return r["error"]
     if name == "read_invoice":
@@ -85,6 +87,8 @@ def summary(name: str, text: str) -> str:
         return f"{r['po_number']}: {r['description']}"
     if name == "list_payments":
         return "; ".join(f"{p['type']} {p['amount']:,.2f} on {p['payment_date']}" for p in r) or "No payments"
+    if name == "list_rules":
+        return f"{len(r['rules'])} rules for {r['supplier']}"
     if name == "search_documents":
         return f"{len(r)} passages in " + ", ".join(sorted({p["document"] for p in r})) if r else "Nothing found"
     return f"{len(r)} rows"

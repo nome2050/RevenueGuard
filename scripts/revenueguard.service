@@ -1,0 +1,18 @@
+# RevenueGuard as a systemd user service. A template: replace the path and the address, then see README.md.
+#   mkdir -p ~/.config/systemd/user && cp scripts/revenueguard.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now revenueguard
+#   journalctl --user -u revenueguard     # the first start prints the setup link here
+#   loginctl enable-linger $USER          # keep it running after you log out
+[Unit]
+Description=RevenueGuard: finds supplier overpayments
+After=network-online.target
+
+[Service]
+WorkingDirectory=/home/YOU/RevenueGuard
+ExecStart=/home/YOU/RevenueGuard/.venv/bin/python run.py --host 192.0.2.10 --port 8000
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

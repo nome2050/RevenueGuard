@@ -1,22 +1,32 @@
 import { useEffect, useRef, useState } from "react";
-import { api, canDecide, cash, findingPath, go, modelName, waiting, type Decide, type FileRow, type Flow, type Letter, type Report, type Status, type TraceEvent } from "./api";
+import { api, canDecide, cash, CLAIM, findingPath, go, modelName, waiting, type Claim, type Decide, type Settings as SmtpSettings, type FileRow, type Flow, type Letter, type Queue, type Report, type Status, type TraceEvent } from "./api";
 import { Activity } from "./Activity";
 import { AiOps } from "./AiOps";
 import { Dashboard } from "./Dashboard";
 import { Documents } from "./Documents";
-import { FindingPage, Findings } from "./Findings";
-import { Letters } from "./Letters";
-import { atWork, Stages, Trace } from "./Trace";
-import { ChooseFlow, Core, FLOWS, Icon, Search, Toast, type Note } from "./ui";
+import { FindingPage } from "./Findings";
+import { QueuePanel } from "./Queue";
+import { Review } from "./Review";
+import { Claims } from "./Claims";
+import { Settings } from "./Settings";
+import { SignOut } from "./Login";
+import { FilesStep, CheckStep } from "./Steps";
+import { atWork } from "./Trace";
+import { StepBar } from "./StepBar";
+import { landing, STEPS, stepOf, type Step } from "./story";
+import { Core, Icon, Search, Toast, useTheme, type Note } from "./ui";
 
 const RECONCILE = "Reconcile each invoice with itself";
 const DEFAULT_QUESTION = "Are we losing money anywhere in our supplier payments?";
-// The first group is the job. The second is there to look things up.
-const GROUPS = [
-  [["dashboard", "Invoices"], ["findings", "Review errors"], ["letters", "Letters"], ["investigate", "Check payments"], ["documents", "Files"]],
-  [["aiops", "AI operations"], ["activity", "History"]],
+// The step bar tells the story. The sidebar shows every page at once: the first group is the job, the second is there to look things up.
+const SIDE = [
+  [["dashboard", "Invoices"], ["findings", "Review errors"], ["claim", "Claims"], ["check", "Check payments"]],
+  [["aiops", "AIOps"], ["activity", "History"], ["settings", "Settings"]],
 ];
-const PAGES = GROUPS.flat();
+const ICON: Record<string, string> = { claim: "letters", check: "investigate" };
+const PAGES = [...STEPS, ...SIDE.flat(), ["documents", "File viewer"]]; // the viewer has no menu entry, invoices link to it
+// Old addresses, now served by a step.
+const MOVED: Record<string, string> = { investigate: "check", letters: "claim" };
 function useRoute(): string[] {
   const read = () => location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   const [route, setRoute] = useState(read);
@@ -34,103 +44,124 @@ export function App() {
   const [report, setReport] = useState<Report | null>(null);
   const [files, setFiles] = useState<FileRow[]>([]);
   const [letters, setLetters] = useState<Letter[]>([]);
-  const [trace, setTrace] = useState<TraceEvent[]>([]);
+  const [claims, setClaims] = useState<Claim[]>([]);
+  const [smtp, setSmtp] = useState<SmtpSettings | null>(null);
+  const [queue, setQueue] = useState<Queue | null>(null);
   const [question, setQuestion] = useState(DEFAULT_QUESTION);
   const [flow, setFlow] = useState<Flow>("contract");
-  const [choosing, setChoosing] = useState(false);
-  const [busy, setBusy] = useState<"" | "files" | "agent">("");
+  const [ready, setReady] = useState(false);
+  const [theme, setTheme] = useTheme();
+  const [reading, setReading] = useState(false);
   const [scans, setScans] = useState(false);
   const [error, setError] = useState("");
   const picker = useRef<HTMLInputElement>(null);
-  const thenCheck = useRef(false);
-  const choose = (check: boolean) => { thenCheck.current = check; picker.current?.click(); };
   const [note, setNote] = useState<Note | null>(null);
   const [searching, setSearching] = useState(false);
   const [dragging, setDragging] = useState(false);
 
   const refresh = async () => {
-    const [r, l, f] = await Promise.all([api.report(), api.letters(), api.files()]);
+    const [r, l, f, c, s] = await Promise.all([api.report(), api.letters(), api.files(), api.claims(), api.settings()]);
+    setClaims(c);
+    setSmtp(s);
     setReport(r);
     setLetters(l);
     setFiles(f);
-    setTrace(r?.trace ?? []);
   };
-  const guard = async (kind: "files" | "agent", work: () => Promise<void>) => {
-    setBusy(kind);
+  const guard = async (work: () => Promise<void>) => {
+    setReading(true);
     setError("");
     try {
       await work();
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      setBusy("");
+      setReading(false);
     }
   };
   useEffect(() => {
-    guard("files", async () => {
+    guard(async () => {
       setStatus(await api.status());
       await refresh();
+      setReady(true);
     });
   }, []);
 
+  // The server runs the checks. Ask every second while there is one, else every 10 s: a schedule or another tab may start one.
+  const active = !!queue?.current || !!queue?.waiting.length;
+  useEffect(() => {
+    const ask = () => api.queue().then(setQueue, () => {});
+    ask();
+    const timer = setInterval(ask, active ? 1000 : 10_000);
+    return () => clearInterval(timer);
+  }, [active]);
+  // A check ended: show its results, or why there are none.
+  const ended = useRef<number | null>(null);
+  useEffect(() => {
+    if (!queue) return;
+    const before = ended.current, last = queue.last;
+    ended.current = last?.id ?? 0;
+    if (!last || before === null || before === last.id) return;
+    if (last.state === "failed") setError(last.error);
+    if (last.state === "stopped") setNote({ text: "The check was stopped. Your last results are unchanged." });
+    Promise.all([api.status().then(setStatus), refresh()]).catch((e: Error) => setError(e.message));
+  }, [queue]);
+  const job = queue?.current, trace: TraceEvent[] = job?.events ?? (active ? [] : report?.trace ?? []);
+  const busy = reading ? "files" : active ? "agent" : "";
+
   const loadFiles = (work: () => Promise<Status>) =>
-    guard("files", async () => {
+    guard(async () => {
       setScans(false);
       setStatus(await work());
       await refresh();
     });
   /** Pictures are read by the vision model. PDFs may be too, but only the server knows that. */
   const upload = (list: FileList) => {
-    setScans(!!status?.vision && [...list].some((f) => /\.(png|jpe?g)$/i.test(f.name)));
+    setScans(!!status?.vision && [...list].some((f) => /\.(png|jpe?g|jfif|webp|bmp|gif|tiff?)$/i.test(f.name)));
     return api.upload(list);
   };
-  const investigate = (q = question, f = flow) =>
-    guard("agent", async () => {
-      setTrace([]);
-      let failed = "";
-      await api.investigate(f === "invoice" ? RECONCILE : q, f, (e) => {
-        if (e.kind === "failed") failed = e.text ?? "The investigation stopped.";
-        setTrace((t) => [...t, e]);
-      });
-      if (failed) throw new Error(failed);
-      await refresh();
-    });
-  /** The whole flow from one button: add the files, then let the agent check everything. */
-  const uploadAndCheck = async (list: FileList) => {
-    let ready = false;
-    await guard("files", async () => {
-      const s = await upload(list);
-      setStatus(s);
-      await refresh();
-      // A check may use AI quota, so it waits for the person if a file could not be used or the contract is missing.
-      ready = s.invoices > 0 && !s.problems?.length && (flow === "invoice" || s.contracts > 0);
-      go(s.invoices ? "investigate" : "documents");
-    });
-    if (ready) {
-      setQuestion(DEFAULT_QUESTION);
-      await investigate(DEFAULT_QUESTION, flow);
-    }
+  /** Starts a check, or puts it in the queue behind the running one. */
+  const investigate = () => {
+    setError("");
+    return api.enqueue(flow === "invoice" ? RECONCILE : question, flow).then((q) => {
+      const known = [queue?.current, ...(queue?.waiting ?? [])].map((j) => j?.id);
+      if (active && [q.current, ...q.waiting].every((j) => !j || known.includes(j.id))) setNote({ text: "That check is already running or waiting." });
+      setQueue(q);
+    }, (e: Error) => setError(e.message));
   };
+  const stop = (id: number) => api.stop(id).then(setQueue, (e: Error) => setError(e.message));
   const save = async (ids: string[], decision: "approved" | "rejected" | "open") => {
-    setReport(await api.decide(ids, decision));
+    const r = await api.decide(ids, decision);
+    setReport(r);
     setLetters(await api.letters());
+    setClaims(await api.claims());
+    return r;
   };
   const decide: Decide = async (ids, decision) => {
     const before = (report?.findings ?? []).filter((f) => ids.includes(f.id));
+    // With automatic sending a claim emails the supplier at once, and an email cannot be taken back
+    if (decision === "approved" && smtp?.send_mode === "auto"
+      && !confirm(`Automatic sending is on: claiming ${before.length === 1 ? "this case" : `${before.length} cases`} emails the supplier now. Once sent it cannot be taken back. Claim and send?`)) return false;
     const fail = (e: Error) => setError(e.message);
+    setError("");
     try {
-      await save(ids, decision);
-      const what = before.length === 1 ? `${before[0].invoice_no}, ${cash(before[0].amount)}` : `${before.length} cases`;
+      const r = await save(ids, decision);
+      if (r.email_error) setError(`The decision is saved, but the email was not sent: ${r.email_error}`);
+      const what = before.length === 1 ? `${before[0].invoice_no}, ${cash(before[0].amount, before[0].currency)}` : `${before.length} cases`;
       setNote({
-        text: decision === "approved" ? `Claiming back ${what}. The letter is drafted.` : decision === "rejected" ? `Not claiming ${what}.` : `Decision removed for ${what}.`,
-        undo: decision === "open" ? undefined : async () => {
+        text: decision === "approved" ? `Claiming back ${what}. ${r.email_held?.length ? r.email_held.join(" ") : r.emailed && !r.email_error ? "The email to the supplier was sent." : "The email is drafted."}` : decision === "rejected" ? `Not claiming ${what}.` : `Decision removed for ${what}.`,
+        // Automatic sending may have emailed it: a sent claim can only move on from the Claims screen
+        undo: decision === "open" || r.emailed ? undefined : async () => {
           try { for (const f of before) await save([f.id], f.decision ?? "open"); } catch (e) { fail(e as Error); }
         },
       });
+      return true;
     } catch (e) {
       fail(e as Error);
+      return false;
     }
   };
+  // Errors are shown at the top of the page: bring them into view, wherever the button was
+  useEffect(() => { if (error) window.scrollTo(0, 0); }, [error]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setSearching(true); }
@@ -138,25 +169,38 @@ export function App() {
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
   }, []);
-  const here = PAGES.some(([id]) => id === page) ? page : "dashboard";
-  const supplier = files.find((f) => f.kind === "invoice")?.supplier;
-  const examples = [DEFAULT_QUESTION, "Did we pay any invoice twice?", ...(supplier ? [`Did ${supplier} charge the wrong prices?`] : [])];
-  // True only while a model is used, so the AI icon never moves for fixed code or the offline rules.
-  const checking = busy === "agent" && flow === "contract" && status?.mode === "model", ai = checking || (busy === "files" && scans);
-  const empty = !!status && !status.invoices;
   const findings = report?.findings ?? [];
-  const badge: Record<string, number> = { findings: waiting(findings).length, letters: letters.length };
-  const title = PAGES.find(([id]) => id === here)![1];
+  // Old addresses move to their step, and an empty or unknown one opens the step where the person left off.
+  useEffect(() => {
+    if (!ready || !status) return;
+    const first = waiting(findings)[0];
+    if (!status.invoices && !["files", "documents", "aiops", "activity", "settings"].includes(page)) go("files");
+    else if (MOVED[page]) go(MOVED[page] + (item ? "/" + encodeURIComponent(item) : ""));
+    else if (page === "findings" && item) go("decide/" + encodeURIComponent(item));
+    else if (!PAGES.some(([id]) => id === page)) go(landing({ invoices: status.invoices, checked: !!report, firstWaiting: first?.id }));
+    else if (page === "decide" && !findings.some((f) => f.id === item)) {
+      const next = first ?? findings.find(canDecide);
+      go(next ? findingPath(next) : report ? "claim" : "check");
+    }
+  }, [ready, page, item, status, report]);
+  const here = PAGES.some(([id]) => id === page) ? page : "";
+  // True only while a model is used, so the AI icon never moves for fixed code or the offline rules.
+  const checking = job?.flow === "contract" && status?.mode === "model", ai = checking || (busy === "files" && scans);
+  const empty = !!status && !status.invoices;
+  const reached: Step[] = ["files", ...(status?.invoices ? ["check" as const] : []), ...(findings.length ? ["decide" as const] : []), ...(report ? ["claim" as const] : [])];
+  const badge: Record<string, number> = { findings: waiting(findings).length, claim: letters.length + claims.filter((c) => c.overdue).length };
+  const cases = findings.filter(canDecide);
   const commands = [
-    ...PAGES.map(([id, name]) => ({ name, hint: "Screen", path: id })),
-    ...findings.map((f) => ({ name: `${f.invoice_no}, ${f.supplier}`, hint: canDecide(f) ? `${cash(f.amount)} to decide or claim` : "Looked wrong, but is correct", path: findingPath(f) })),
+    ...[["files", "Add files"], ...SIDE.flat()].map(([id, name]) => ({ name, hint: "Screen", path: id })),
+    ...findings.map((f) => ({ name: `${f.invoice_no}, ${f.supplier}`, hint: canDecide(f) ? `${cash(f.amount, f.currency)} to decide or claim` : "Looked wrong, but is correct", path: findingPath(f) })),
     ...files.map((f) => ({ name: f.name, hint: f.supplier || "File", path: "documents/" + encodeURIComponent(f.name) })),
   ];
   const drop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragging(false);
     const list = e.dataTransfer.files;
-    if (list.length && !busy) loadFiles(() => upload(list));
+    if (list.length && busy) setError("Files cannot be added while a check runs or other files are read. Wait until it ends, or stop the check, then add them again.");
+    else if (list.length) loadFiles(() => upload(list));
   };
 
   return (
@@ -164,19 +208,24 @@ export function App() {
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }} onDrop={drop}>
       {dragging && <div className="dropzone"><p><Icon name="upload" />Drop your files to add them</p></div>}
       {note && <Toast note={note} onClose={() => setNote(null)} />}
-      {choosing && <ChooseFlow onChoose={(f) => { setFlow(f); choose(true); }} onClose={() => setChoosing(false)} />}
       {searching && <Search commands={commands} onClose={() => setSearching(false)} />}
       <nav className="side" aria-label="Main">
-        <p className="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" /><path d="M8 17l5 5 11-13" /></svg>RevenueGuard</p>
-        {GROUPS.map((group, i) => (
+        <a className="brand" href="#/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" /><path d="M8 17l5 5 11-13" /></svg>RevenueGuard</a>
+        {SIDE.map((group, i) => (
           <ul key={i}>
             {group.map(([id, name]) => (
-              <li key={id}><a href={"#/" + id} aria-current={here === id ? "page" : undefined}>
-                <Icon name={id} />{name}{!!badge[id] && <span className="count">{badge[id]}</span>}{(checking ? ["investigate", "aiops"].includes(id) : ai && id === "documents") && <Core small working />}
+              <li key={id}><a href={"#/" + id} aria-current={here === id || (id === "findings" && here === "decide") || (id === "dashboard" && here === "documents") ? "page" : undefined}>
+                <Icon name={ICON[id] ?? id} />{name}{!!badge[id] && <span className="count">{badge[id]}</span>}{(checking ? ["check", "aiops"].includes(id) : ai && id === "dashboard") && <Core small working />}
               </a></li>
             ))}
           </ul>
         ))}
+        <div className="theme-switch" role="group" aria-label="Theme">
+          {([["light", "sun"], ["dark", "moon"], ["system", "monitor"]] as const).map(([mode, icon]) => (
+            <button key={mode} aria-pressed={theme.mode === mode} title={mode === "system" ? "Match my computer" : `${mode[0].toUpperCase()}${mode.slice(1)} theme`} onClick={() => setTheme({ ...theme, mode })}><Icon name={icon} /></button>
+          ))}
+        </div>
+        <SignOut />
         {status && (
           <p className={"engine" + (status.model ? " live" : "")} title={status.vision ? `Scans are read by ${modelName(status.vision)}` : "Scans cannot be read"}><Core working={ai} />{status.model ? <>AI model<b>{modelName(status.model)}</b></> : <>Offline rules<b>No AI model</b></>}</p>
         )}
@@ -184,84 +233,55 @@ export function App() {
 
       <div className="page-area">
       <header className={"bar-top" + (busy ? " busy" : "")}>
-        <p>{title}</p>
-        <button className="find" onClick={() => setSearching(true)}><Icon name="findings" />Search invoices and files<kbd>Ctrl K</kbd></button>
-        <button className="upload" disabled={!!busy} onClick={() => setChoosing(true)}>{ai ? <Core small working /> : <Icon name="upload" />}{busy === "files" ? "Reading files" : busy === "agent" ? "Checking" : "Upload and check"}</button>
-        <input ref={picker} type="file" multiple hidden aria-label="Files to add" accept=".pdf,.docx,.txt,.csv,.xlsx,.png,.jpg,.jpeg,.zip"
-          onChange={(e) => { const f = e.target.files; if (f?.length) (thenCheck.current ? uploadAndCheck(f) : loadFiles(() => upload(f))).then(() => { e.target.value = ""; }); }} />
+        <StepBar at={stepOf(here)} reached={reached} note={here === "decide" && cases.some((f) => f.id === item) ? `${cases.findIndex((f) => f.id === item) + 1} of ${cases.length}` : undefined} />
+        <button className="find" onClick={() => setSearching(true)} aria-label="Search"><Icon name="findings" /><span>Search</span><kbd>Ctrl K</kbd></button>
+        <input ref={picker} type="file" multiple hidden aria-label="Files to add" accept=".pdf,.docx,.txt,.csv,.xlsx,.html,.htm,.xml,.png,.jpg,.jpeg,.jfif,.webp,.bmp,.gif,.tif,.tiff,.zip"
+          onChange={(e) => { const f = e.target.files; if (f?.length) loadFiles(() => upload(f)).then(() => { e.target.value = ""; }); }} />
       </header>
       <main>
-        {(empty || here === "documents") && <div className="files">
-          <p>{status && !empty ? `${status.invoices} invoices, ${status.contracts} contracts, ${status.payments} payments` : ""}</p>
-          {!empty && <button className="quiet" disabled={!!busy} onClick={() => confirm("Remove all files, results and decisions?") && loadFiles(api.clear)}>Remove everything</button>}
-          <button className="quiet" disabled={!!busy} onClick={() => (empty || confirm("Replace your files, results and decisions with the sample data?")) && loadFiles(api.sample)}>Use sample data</button>
-          <button className="quiet" disabled={!!busy} onClick={() => choose(false)}>Add files without a check</button>
-        </div>}
         {busy === "files" && <p role="status">{ai ? <><Core small working /> The AI is reading your scans.</> : "Reading files."}</p>}
-        {busy === "agent" && !["investigate", "aiops"].includes(here) && <p className="notice" role="status">{ai ? <><Core small working /> The AI is checking your invoices.</> : "Your invoices are being checked."} <a href="#/investigate">Watch it work</a></p>}
-        {report?.stale && !busy && ["dashboard", "findings", "letters"].includes(here) && <p className="notice"><b>Files were added since the last full check.</b> The amounts and letters may be out of date. <a href="#/investigate">Check again</a></p>}
+        {queue && <QueuePanel queue={queue} model={status?.model ?? ""} onStop={stop} watch={!["check", "aiops"].includes(here)} />}
+        {report?.stale && !busy && ["dashboard", "findings", "decide", "claim"].includes(here) && <p className="notice"><b>Files were added since the last full check.</b> The amounts and letters may be out of date. <a href="#/check">Check again</a></p>}
         {error && <p className="notice bad" role="alert">{error}</p>}
         {!!status?.problems?.length && (
           <details className="notice" open={status.problems.length < 4}><summary>{status.problems.length === 1 ? "1 file needs" : `${status.problems.length} files need`} attention</summary>
             <ul>{status.problems.map((p) => <li key={p}>{p}</li>)}</ul></details>
         )}
 
-        {empty ? (
-          <section className="blank">
-            <Core working={ai} />
-            <h1>Find out where you overpaid your suppliers</h1>
-            <p>RevenueGuard reads your contracts and compares them with what you were billed and what you paid. It shows each mistake on the page, and you decide what to claim back.</p>
-            <p>To start, add your contracts, invoices, payments and purchase orders: PDF, Word, Excel, CSV, scans, or one zip. A payment list needs the columns Supplier, Invoice no, Payment date and Amount. To look around first, use the sample data.</p>
-          </section>
-        ) : here === "investigate" ? (
-          <section>
-            <h1>Check payments</h1>
-            <form className="ask" onSubmit={(e) => { e.preventDefault(); investigate(); }}>
-              <fieldset className="flows" disabled={!!busy}>
-                <legend>What do you want to check?</legend>
-                {FLOWS.map(([id, name, text]) => (
-                  <label key={id} className="flow"><input type="radio" name="flow" checked={flow === id} onChange={() => setFlow(id)} /><b>{name}</b><small>{text}</small></label>
-                ))}
-              </fieldset>
-              {flow === "contract" && status && !status.contracts && <p className="notice">You have not added a contract, so prices, fees and discounts cannot be checked. Add one, or choose Invoice only.</p>}
-              {flow === "invoice" ? <div><button disabled={!!busy}>{busy === "agent" ? "Checking" : "Start check"}</button></div> : <>
-              <label htmlFor="q">What do you want to know?</label>
-              <div>
-                <input id="q" value={question} minLength={3} maxLength={500} required onChange={(e) => setQuestion(e.target.value)} />
-                <button disabled={!!busy}>{ai && <Core small working />}{busy === "agent" ? "Checking" : "Start check"}</button>
-              </div>
-              <div className="tabs"><span>Or choose:</span>{examples.map((q) => <button key={q} type="button" className="quiet" disabled={!!busy} aria-pressed={q === question} onClick={() => setQuestion(q)}>{q}</button>)}</div>
-              </>}
-              {flow === "contract" && status?.mode === "model" && <p className="lead">Each check uses part of the AI model's daily limit. Your last results are replaced only when a new check finishes.</p>}
-            </form>
-            {busy !== "agent" && report && <p className="lead">{report.flow === "invoice"
-              ? <>Last check, invoice only: {report.found ? `${report.found} ${report.found === 1 ? "problem" : "problems"} found.` : "no wrong sum or tax was found."}{report.leads > (report.found ?? 0) && " Results from earlier checks are kept."}</>
-              : <>Last check: {report.confirmed} {report.confirmed === 1 ? "error" : "errors"} found.</>} <a href="#/findings">Review errors</a></p>}
-            <Stages events={trace} running={busy === "agent"} ai={checking} />
-            <Trace events={trace} running={busy === "agent"} ai={checking} />
-          </section>
-        ) : !report && ["dashboard", "findings"].includes(here) ? (
+        {!ready ? null : here === "files" && status ? (
+          <FilesStep status={status} busy={!!busy} reading={reading} flow={flow} setFlow={setFlow} onPick={() => picker.current?.click()}
+            onSample={() => (empty || confirm("Replace your files, results and decisions with the sample data?")) && loadFiles(api.sample)}
+            onNext={() => { go("check"); investigate(); }} />
+        ) : here === "check" && status ? (
+          <CheckStep trace={trace} running={busy === "agent"} stopping={job?.state === "stopping"} ai={checking} report={report} status={status} flow={flow} setFlow={setFlow} question={question} setQuestion={setQuestion}
+            onStart={() => investigate()} onNext={() => go(landing({ invoices: status.invoices, checked: true, firstWaiting: waiting(findings)[0]?.id }))} />
+        ) : !report && ["findings", "decide", "claim"].includes(here) ? (
           <section className="blank">
             <Core working={ai} />
             <h1>{busy === "agent" ? ai ? "The AI is checking your payments" : "Your payments are being checked" : "Your files are ready to check"}</h1>
             <p>{busy === "agent" ? "You can follow each step it takes." : "The AI will compare every invoice with its contract."}</p>
-            <button onClick={() => { go("investigate"); if (!busy) investigate(); }}>{busy === "agent" ? "Watch it work" : "Start check"}</button>
+            <button onClick={() => { go("check"); if (!busy) investigate(); }}>{busy === "agent" ? "Watch it work" : "Start check"}</button>
           </section>
+        ) : here === "decide" && findings.some((f) => f.id === item) ? (
+          <FindingPage key={item} finding={findings.find((f) => f.id === item)!} findings={findings} files={files} onDecide={decide} onDone={() => go("claim")} />
         ) : here === "findings" && report ? (
-          item && findings.some((f) => f.id === item)
-            ? <FindingPage key={item} finding={findings.find((f) => f.id === item)!} findings={findings} files={files} onDecide={decide} />
-            : <Findings findings={findings} onDecide={decide} />
-        ) : here === "documents" ? (
-          <Documents files={files} findings={findings} open={item} />
-        ) : here === "letters" ? (
-          letters.length ? <Letters letters={letters} /> : (
-            <section className="blank"><h1>No letters yet</h1><p>Choose "Claim it back" on an error and a letter to that supplier is drafted here. The app never sends anything.</p>
-              <button onClick={() => { const next = waiting(findings)[0]; go(next ? findingPath(next) : "findings"); }}>Review errors</button></section>
+          <Review findings={findings} files={files} claims={claims} onDecide={decide} />
+        ) : here === "documents" ? (<>
+          <Documents files={files} findings={findings} open={item} onChecked={refresh} />
+        </>
+        ) : here === "claim" ? (
+          claims.length ? <Claims letters={letters} claims={claims} settings={smtp} onReload={async () => setClaims(await api.claims())}
+            onSend={async (l, subject, body) => { setError(""); try { setClaims(await api.send(l.supplier, subject, body)); setLetters(await api.letters()); setNote({ text: `The email to ${l.to} was sent.` }); } catch (e) { setError((e as Error).message); } }}
+            onStatus={async (ids, st, text, received) => { setError(""); try { setClaims(await api.claimStatus(ids, st, text, received)); setLetters(await api.letters()); setNote({ text: `${ids.length === 1 ? "The claim is" : `${ids.length} claims are`} now: ${CLAIM[st].toLowerCase()}.` }); return true; } catch (e) { setError((e as Error).message); return false; } }} /> : (
+            <section className="blank step"><h1>You haven't chosen anything to claim yet</h1><p>Choose "Claim" on a case and an email to that supplier is drafted here. Nothing is sent until you say so.</p>
+              <button onClick={() => { const next = waiting(findings)[0]; go(next ? findingPath(next) : "findings"); }}>{waiting(findings).length ? "Decide the cases →" : "See all cases"}</button></section>
           )
         ) : here === "aiops" && status ? (
-          <AiOps events={trace} running={busy === "agent"} status={status} files={files} mode={busy === "agent" ? status.model || "offline" : report?.mode} />
-        ) : here === "activity" ? <Activity /> : report && status ? (
-          <Dashboard report={report} files={files} running={busy === "agent"} agents={checking ? atWork(trace) : new Set()} />
+          <AiOps waiting={queue?.waiting.length ?? 0} events={trace} running={busy === "agent"} status={status} files={files} mode={busy === "agent" ? status.model || "offline" : report?.mode} />
+        ) : here === "settings" && status ? <Settings section={item ?? ""} theme={theme} setTheme={setTheme} status={status} busy={!!busy} onSaved={setSmtp}
+            onSample={() => loadFiles(api.sample)} onClear={() => loadFiles(api.clear)} />
+        : here === "activity" ? <Activity /> : here === "dashboard" && status ? (
+          <Dashboard report={report} files={files} status={status} running={busy === "agent"} agents={checking ? atWork(trace) : new Set()} busy={!!busy} reading={reading} onUpload={() => picker.current?.click()} />
         ) : null}
       </main>
       </div>

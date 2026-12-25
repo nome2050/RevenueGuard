@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, cash, fileUrl, go, type FileView, type Mark } from "./api";
 
 const letter = (n: number) => (n > 25 ? String.fromCharCode(64 + Math.floor(n / 26)) : "") + String.fromCharCode(65 + (n % 26));
-const words = (m: Mark) => (m.verdict === "dismissed" ? "Looked wrong, but is correct" : `${m.verdict === "confirmed" ? "Overpaid" : "Not sure"}, ${cash(m.amount)}`);
+const words = (m: Mark) => (m.verdict === "dismissed" ? "Looked wrong, but is correct" : `${m.verdict === "confirmed" ? "Overpaid" : "Not sure"}, ${cash(m.amount, m.currency)}`);
 
 /** Shows a PDF, scan, spreadsheet or text file with the errors marked on it. `focus` picks out one finding. */
 export function Viewer({ name, focus }: { name: string; focus?: string }) {

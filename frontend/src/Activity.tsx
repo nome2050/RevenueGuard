@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type AuditRow } from "./api";
+import { PageHeader } from "./ui";
 
 /** The log stores JSON. Show it as words. */
 function plain(detail: string) {
@@ -20,8 +21,7 @@ export function Activity() {
   useEffect(() => { api.audit().then(setRows, (e: Error) => setError(e.message)); }, []);
   return (
     <section>
-      <h1>History</h1>
-      <p className="lead">Every file added, check run and decision made is recorded. Times are in UTC.</p>
+      <PageHeader icon="activity" title="History" lead={<>Every file added, check run and decision made is recorded. Times are in UTC.</>} />
       {error && <p className="notice bad" role="alert">{error}</p>}
       <div className="scroll"><table className="grid">
         <thead><tr><th>Time</th><th>Who</th><th>What</th><th>Details</th></tr></thead>

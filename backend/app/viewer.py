@@ -2,21 +2,25 @@
 import json
 import re
 from pathlib import Path
-from threading import Lock
 
 import pypdfium2 as pdfium
 
 from . import checks, db, scans
 from .files import read_sheet, read_text, store
 
-pdf_lock = Lock()  # the PDF library cannot do two things at once
+pdf_lock = scans.pdf_lock
 
 
 def page_png(file: dict, n: int) -> bytes:
     if file["scan"]:
         return (store() / f"{file['name']}.{n}.scan.png").read_bytes()
     with pdf_lock:
-        return scans.png(pdfium.PdfDocument((store() / file["name"]).read_bytes())[n].render(scale=2).to_pil())
+        pdf = pdfium.PdfDocument((store() / file["name"]).read_bytes())
+        try:
+            picture = scans.render(pdf[n], 2)
+        finally:
+            pdf.close()  # inside the lock, not whenever the garbage collector runs
+    return scans.png(picture)
 
 
 def words(text: str) -> str:
@@ -43,7 +47,7 @@ def places(file: dict, findings: list[dict]) -> list[dict]:
     """What to look for in this file, and the finding it belongs to."""
     out = []
     for f in findings:
-        mark = {"finding": f["id"], "verdict": f["verdict"], "amount": f["amount"], "invoice_no": f["invoice_no"], "label": f["signal"]}
+        mark = {"finding": f["id"], "verdict": f["verdict"], "amount": f["amount"], "currency": f.get("currency", ""), "invoice_no": f["invoice_no"], "label": f["signal"]}
         if file["kind"] == "invoice" and file["ref"] in (f["invoice_no"], f["related_invoice"]):
             inv = db.one("SELECT * FROM invoices WHERE invoice_no=?", (file["ref"],))
             pattern = (row_of(f) if f["line_no"] else checks.TAX + amount(inv["tax"]) if f["check"] == "tax"
@@ -71,23 +75,29 @@ def view(file: dict, findings: list[dict]) -> dict:
     if file["scan"]:
         rows = json.loads(file["rows"])
         marks = [p["mark"] | {"page": r["page"], "box": r["box"]} for p in wanted for r in rows if re.search(p["find"], r["text"], re.I)]
-        count = next(n for n in range(1, 9) if not (store() / f"{name}.{n}.scan.png").exists())
+        count = next(n for n in range(1, scans.MOST_PAGES + 1) if not (store() / f"{name}.{n}.scan.png").exists())
         return {"type": "pages", "pages": count, "scan": True, "located": bool(rows), "marks": marks}
 
     if ext == ".pdf":
         marks = []
         with pdf_lock:
             pdf = pdfium.PdfDocument(data)
-            for n, page in enumerate(pdf):
-                text, (w, h) = page.get_textpage(), page.get_size()
-                for p in wanted:
-                    if m := re.search(p["find"], text.get_text_range(), re.I):
-                        boxes = [text.get_rect(i) for i in range(text.count_rects(m.start(), m.end() - m.start()))]
-                        left, bottom, right, top = min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
-                        if p.get("row"):  # mark the whole row
-                            left, right = .07 * w, .95 * w
-                        marks.append(p["mark"] | {"page": n, "box": [left / w, (h - top) / h, right / w, (h - bottom) / h]})
-            return {"type": "pages", "pages": len(pdf), "scan": False, "located": True, "marks": marks}
+            try:
+                for n, page in enumerate(pdf):
+                    text, (w, h) = page.get_textpage(), page.get_size()
+                    for p in wanted:
+                        if m := re.search(p["find"], text.get_text_range(), re.I):
+                            boxes = [text.get_rect(i) for i in range(text.count_rects(m.start(), m.end() - m.start()))]
+                            if not boxes:
+                                continue  # no place on the page, so no mark
+                            left, bottom, right, top = min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
+                            if p.get("row"):  # mark the whole row
+                                left, right = .07 * w, .95 * w
+                            marks.append(p["mark"] | {"page": n, "box": [left / w, (h - top) / h, right / w, (h - bottom) / h]})
+                count = len(pdf)
+            finally:
+                pdf.close()  # inside the lock, as in page_png
+        return {"type": "pages", "pages": count, "scan": False, "located": True, "marks": marks}
 
     lines = read_text(name, data).splitlines()
     flat = [" ".join(ln.split()) for ln in lines]

@@ -1,27 +1,57 @@
 """Scanned pages: the AI reads the words, code straightens the page and finds where each row is."""
 import io
 import re
+from threading import Lock
 
 import pypdfium2 as pdfium
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageFilter, ImageOps, ImageSequence
 
 from . import llm
 
-IMAGES = (".png", ".jpg", ".jpeg")
+IMAGES = (".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".gif", ".tif", ".tiff")
+MOST_PAGES = 20
 SCALE = 3  # at 2 the AI misread digits
+MAX_SIDE = 5000  # pixels: a page of 200 inches at SCALE would need gigabytes
+pdf_lock = Lock()  # the PDF library cannot do two things at once, and crashes the server if asked to
 # A table row whose cell separators the AI left out: a code, words, then three numbers.
 TABLE_ROW = re.compile(r"^(\S+) (\S.*?) (-?[\d,.]+) (-?[\d,.]+) (-?[\d,.]+)$", re.M)
 
 
 def pages(name: str, data: bytes) -> list[Image.Image]:
     if name.lower().endswith(IMAGES):
-        photo = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("L")
-        photo.thumbnail((2500, 2500))
-        return [straighten(photo)]
-    pdf = pdfium.PdfDocument(data)
-    if len(pdf) > 5:
-        raise ValueError("a scan may have 5 pages at most")
-    return [straighten(p.render(scale=SCALE).to_pil().convert("L")) for p in pdf]
+        photos = []
+        for frame in ImageSequence.Iterator(Image.open(io.BytesIO(data))):  # a TIFF may hold several pages
+            if len(photos) == MOST_PAGES:
+                raise ValueError(f"a scan may have {MOST_PAGES} pages at most")
+            # Clear parts are white paper, not black ink
+            photo = ImageOps.exif_transpose(frame).convert("RGBA")
+            photo = Image.alpha_composite(Image.new("RGBA", photo.size, "white"), photo).convert("L")
+            photo.thumbnail((2500, 2500))
+            photos.append(straighten(photo))
+        return photos
+    with pdf_lock:
+        pdf = pdfium.PdfDocument(data)
+        try:
+            if len(pdf) > MOST_PAGES:
+                raise ValueError(f"a scan may have {MOST_PAGES} pages at most")
+            images = [render(p, SCALE).convert("L") for p in pdf]
+        finally:
+            pdf.close()
+    return [straighten(p) for p in images]
+
+
+def pdf_text(data: bytes) -> str:
+    with pdf_lock:
+        pdf = pdfium.PdfDocument(data)
+        try:
+            return "\n".join(p.get_textpage().get_text_range() for p in pdf)
+        finally:
+            pdf.close()
+
+
+def render(page, scale: float) -> Image.Image:
+    """Call with pdf_lock held."""
+    return page.render(scale=min(scale, MAX_SIDE / max(page.get_size()))).to_pil()
 
 
 def straighten(page: Image.Image) -> Image.Image:
